@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://inkling-research-graph.dev/schemas/canonical-types.schema.json",
+  "title": "inkling-research-graph shared canonical types",
+  "description": "Repo-wide Draft 2020-12 JSON Schema primitives referenced by per-package specifications across Rust services, the SvelteKit 3 SPA, and AWS CDK infrastructure.",
+  "$defs": {
+    "NonEmptyString": {
+      "description": "UTF-8 string containing at least one non-whitespace character.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "Timestamp": {
+      "description": "RFC 3339 UTC timestamp string (for example, 2026-12-05T12:00:00Z).",
+      "type": "string",
+      "format": "date-time"
+    },
+    "Url": {
+      "description": "Absolute URI with an explicit scheme.",
+      "type": "string",
+      "format": "uri",
+      "pattern": "^[a-z][a-z0-9+.-]*://"
+    },
+    "BundleKey": {
+      "description": "Stable caller-assigned OKF bundle namespace matching okf-search conventions.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$"
+    },
+    "RelativePath": {
+      "description": "Normalized POSIX relative path inside a bundle with no leading slash, no backslashes, no empty segments, and no '.' or '..' traversal segments.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^(?!/)(?!.*\\\\)(?!.*//)(?!\\.\\.?(/|$))(?!.*/\\.\\.?(/|$))[^\\u0000-\\u001f]+$"
+    },
+    "ContentHash": {
+      "description": "Algorithm-qualified BLAKE3 digest matching okf-search ContentHash (blake3:<64-lowercase-hex>).",
+      "type": "string",
+      "pattern": "^blake3:[0-9a-f]{64}$"
+    },
+    "Bytes": {
+      "description": "Non-negative byte count represented as a 64-bit unsigned integer.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "Seconds": {
+      "description": "Non-negative duration in whole seconds.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "ErrorCode": {
+      "description": "Stable machine-readable boundary error code shared across the Rust API, indexer reports, and browser client.",
+      "type": "string",
+      "enum": [
+        "invalid_request",
+        "invalid_path",
+        "not_found",
+        "forbidden",
+        "method_not_allowed",
+        "payload_too_large",
+        "rate_limited",
+        "index_not_ready",
+        "conflict",
+        "upstream_error",
+        "internal_error"
+      ]
+    },
+    "ErrorEnvelope": {
+      "description": "Canonical error payload returned by all API endpoints on 4xx and 5xx responses.",
+      "type": "object",
+      "required": ["code", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "$ref": "#/$defs/ErrorCode" },
+        "message": { "$ref": "#/$defs/NonEmptyString" },
+        "request_id": { "$ref": "#/$defs/NonEmptyString" },
+        "details": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    }
+  }
+}
