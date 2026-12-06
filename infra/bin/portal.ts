@@ -16,22 +16,28 @@ const SYNTH_PLACEHOLDER_PUBLIC_KEY_PEM = [
   '-----END PUBLIC KEY-----',
 ].join('\n');
 
+const PLACEHOLDER_SIGNING_SECRET_ARN =
+  'arn:aws:secretsmanager:us-east-1:000000000000:secret:inkling-portal-signing-key-placeholder';
+const PLACEHOLDER_ORIGIN_VERIFY_SECRET_ARN =
+  'arn:aws:secretsmanager:us-east-1:000000000000:secret:inkling-portal-origin-verify-placeholder';
+
 const app = new App();
 
 const rawContext = (key: string): unknown => app.node.tryGetContext(key);
 
+const nonEmptyString = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+
+const originVerifySecretArn =
+  nonEmptyString(rawContext('originVerifySecretArn')) ?? PLACEHOLDER_ORIGIN_VERIFY_SECRET_ARN;
+const derivedOriginVerifyHeader = `{{resolve:secretsmanager:${originVerifySecretArn}:SecretString:::}}`;
+
 const config = parsePortalStackConfig({
   envName: rawContext('envName') ?? 'dev',
   signingPublicKeyPem: rawContext('signingPublicKeyPem') ?? SYNTH_PLACEHOLDER_PUBLIC_KEY_PEM,
-  signingKeySecretArn:
-    rawContext('signingKeySecretArn') ??
-    'arn:aws:secretsmanager:us-east-1:000000000000:secret:inkling-portal-signing-key-placeholder',
-  originVerifySecretArn:
-    rawContext('originVerifySecretArn') ??
-    'arn:aws:secretsmanager:us-east-1:000000000000:secret:inkling-portal-origin-verify-placeholder',
-  originVerifyHeaderValue:
-    rawContext('originVerifyHeaderValue') ??
-    '{{resolve:secretsmanager:inkling-portal-origin-verify-placeholder}}',
+  signingKeySecretArn: rawContext('signingKeySecretArn') ?? PLACEHOLDER_SIGNING_SECRET_ARN,
+  originVerifySecretArn,
+  originVerifyHeaderValue: rawContext('originVerifyHeaderValue') ?? derivedOriginVerifyHeader,
   ...(rawContext('apiLambdaCodeDir') !== undefined
     ? { apiLambdaCodeDir: rawContext('apiLambdaCodeDir') }
     : {}),
@@ -40,7 +46,13 @@ const config = parsePortalStackConfig({
     : {}),
 });
 
+const account =
+  nonEmptyString(rawContext('account')) ?? nonEmptyString(process.env['CDK_DEFAULT_ACCOUNT']);
+const region =
+  nonEmptyString(rawContext('region')) ?? nonEmptyString(process.env['CDK_DEFAULT_REGION']);
+
 new PortalStack(app, `InklingPortalStack-${config.envName}`, {
   config,
+  ...(account !== undefined && region !== undefined ? { env: { account, region } } : {}),
   description: 'Two-tier Inkling Research Portal (CloudFront + S3 OAC + Rust Lambdas + SQS FIFO)',
 });

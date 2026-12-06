@@ -1,0 +1,69 @@
+name: Release
+
+# Manages versioned GitHub Releases via Changesets:
+#   - When `.changeset/*.md` files exist on main, opens/updates the "chore(release): version packages" PR.
+#   - When that PR merges, tags `web@<version>`, creates a GitHub Release with changelog notes,
+#     and immediately chains the production deployment (GitHub suppresses `on: release` triggers
+#     for releases created by GITHUB_TOKEN).
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: release-and-production
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  id-token: write
+
+jobs:
+  release:
+    name: Version PR or GitHub Release
+    runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.changesets.outputs.published }}
+      published_packages: ${{ steps.changesets.outputs.published-packages }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4.3.0
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Create Release PR or GitHub Release
+        id: changesets
+        uses: changesets/action@v2.1.2
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          version-script: pnpm run version-packages
+          publish-script: pnpm run tag-release
+          commit-message: 'chore(release): version packages'
+          pr-title: 'chore(release): version packages'
+          create-github-releases: true
+          push-git-tags: true
+
+  deploy-production:
+    name: Deploy production (Changesets release)
+    needs: release
+    if: needs.release.outputs.published == 'true'
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      github_environment: production
+      cdk_env_name: prod
+      role_arn: arn:aws:iam::977033859625:role/production-inkling-portal-gh
+      sync_corpus: release

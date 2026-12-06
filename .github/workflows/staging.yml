@@ -1,0 +1,36 @@
+name: Deploy staging
+
+# Auto-deploy staging on every push to main into inky-playground (977033859625, us-east-1).
+# Production is cut separately via Changesets GitHub Releases (see release.yml & production.yml).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sync_corpus:
+        description: Corpus sync mode
+        required: false
+        default: auto
+        type: choice
+        options:
+          - auto
+          - 'true'
+          - 'false'
+
+# Queue staging deploys instead of cancelling mid-CloudFormation update.
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      github_environment: staging
+      cdk_env_name: staging
+      role_arn: arn:aws:iam::977033859625:role/staging-inkling-portal-gh
+      sync_corpus: ${{ inputs.sync_corpus || 'auto' }}

@@ -8,6 +8,9 @@
     "pnpm": ">=10.0.0"
   },
   "scripts": {
+    "changeset": "changeset",
+    "version-packages": "changeset version",
+    "tag-release": "changeset git-tag",
     "check:web": "pnpm --filter web check",
     "check:infra": "pnpm --filter infra check",
     "check": "pnpm run check:web && pnpm run check:infra",
@@ -17,5 +20,8 @@
     "build:web": "pnpm --filter web build",
     "synth:infra": "pnpm --filter infra synth",
     "knip": "pnpm --filter web knip && pnpm --filter infra knip"
+  },
+  "devDependencies": {
+    "@changesets/cli": "^3.1.0"
   }
 }

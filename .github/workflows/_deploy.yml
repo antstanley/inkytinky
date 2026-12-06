@@ -1,0 +1,161 @@
+name: Reusable Portal Deploy
+
+on:
+  workflow_call:
+    inputs:
+      github_environment:
+        description: GitHub Environment name (staging or production)
+        required: true
+        type: string
+      cdk_env_name:
+        description: CDK PortalStack envName (staging or prod)
+        required: true
+        type: string
+      role_arn:
+        description: AWS IAM OIDC role ARN to assume
+        required: true
+        type: string
+      sync_corpus:
+        description: Corpus sync mode (auto, release, true, false)
+        required: false
+        default: auto
+        type: string
+    outputs:
+      distribution_url:
+        description: Deployed CloudFront HTTPS origin URL
+        value: ${{ jobs.deploy.outputs.distribution_url }}
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.github_environment }}
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.github_environment }}
+      url: ${{ steps.cdk_outputs.outputs.distribution_url }}
+    outputs:
+      distribution_url: ${{ steps.cdk_outputs.outputs.distribution_url }}
+    env:
+      AWS_ACCOUNT_ID: '977033859625'
+      AWS_REGION: us-east-1
+      CDK_ENV_NAME: ${{ inputs.cdk_env_name }}
+      SYNC_CORPUS_MODE: ${{ inputs.sync_corpus }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust toolchain (arm64 Linux Lambda target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: lambda-arm64
+
+      - name: Setup Zig for cargo-lambda cross-linking
+        uses: mlugg/setup-zig@v2.2.1
+
+      - name: Install cargo-lambda
+        uses: taiki-e/install-action@v2.90.16
+        with:
+          tool: cargo-lambda
+
+      - name: Build arm64 Rust Lambda binaries
+        run: |
+          cargo lambda build --release --arm64 --output-format binary --bin api-lambda --bin indexer-lambda
+          test -x target/lambda/api-lambda/bootstrap
+          test -x target/lambda/indexer-lambda/bootstrap
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4.3.0
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build SvelteKit 3 static SPA
+        run: |
+          pnpm --filter web exec svelte-kit sync
+          pnpm --filter web build
+
+      - name: Configure AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4.3.1
+        with:
+          role-to-assume: ${{ inputs.role_arn }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy AWS CDK PortalStack
+        env:
+          SIGNING_KEY_SECRET_ARN: ${{ vars.SIGNING_KEY_SECRET_ARN }}
+          ORIGIN_VERIFY_SECRET_ARN: ${{ vars.ORIGIN_VERIFY_SECRET_ARN }}
+          CLOUDFRONT_SIGNING_PUBLIC_KEY_PEM: ${{ vars.CLOUDFRONT_SIGNING_PUBLIC_KEY_PEM }}
+        run: |
+          pnpm --filter infra exec cdk deploy "InklingPortalStack-${CDK_ENV_NAME}" \
+            --require-approval never \
+            --outputs-file cdk-outputs.json \
+            -c "envName=${CDK_ENV_NAME}" \
+            -c "account=${AWS_ACCOUNT_ID}" \
+            -c "region=${AWS_REGION}" \
+            -c "signingKeySecretArn=${SIGNING_KEY_SECRET_ARN}" \
+            -c "originVerifySecretArn=${ORIGIN_VERIFY_SECRET_ARN}" \
+            -c "signingPublicKeyPem=${CLOUDFRONT_SIGNING_PUBLIC_KEY_PEM}" \
+            -c "apiLambdaCodeDir=../target/lambda/api-lambda" \
+            -c "indexerLambdaCodeDir=../target/lambda/indexer-lambda"
+
+      - name: Read CDK stack outputs
+        id: cdk_outputs
+        run: |
+          python3 - "infra/cdk-outputs.json" "InklingPortalStack-${CDK_ENV_NAME}" <<'PY' >> "$GITHUB_OUTPUT"
+          import json, sys
+          with open(sys.argv[1], "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+          stack = data[sys.argv[2]]
+          domain = stack["DistributionDomainName"]
+          print(f"distribution_domain={domain}")
+          print(f"distribution_url=https://{domain}")
+          print(f"distribution_id={stack['DistributionId']}")
+          print(f"web_bucket={stack['WebAssetsBucketName']}")
+          print(f"corpus_bucket={stack['CorpusDataBucketName']}")
+          print(f"indexer_function={stack['IndexerFunctionName']}")
+          PY
+
+      - name: Publish SvelteKit 3 SPA to WebAssetsBucket & invalidate shell
+        run: |
+          ./scripts/deploy-web.sh \
+            "${{ steps.cdk_outputs.outputs.web_bucket }}" \
+            "${{ steps.cdk_outputs.outputs.distribution_id }}"
+
+      - name: Sync corpus & ensure sharded search index is published
+        run: |
+          ./scripts/deploy-corpus-ci.sh \
+            "${{ steps.cdk_outputs.outputs.corpus_bucket }}" \
+            "${{ steps.cdk_outputs.outputs.indexer_function }}" \
+            "${SYNC_CORPUS_MODE}"
+
+      - name: Run live CloudFront & API smoke verification
+        run: |
+          ./scripts/smoke-aws.sh "${{ steps.cdk_outputs.outputs.distribution_url }}"
+
+      - name: Publish deployment summary
+        run: |
+          {
+            echo "### Deployed Inkling Research Portal (\`${CDK_ENV_NAME}\`)"
+            echo "- **URL:** ${{ steps.cdk_outputs.outputs.distribution_url }}"
+            echo "- **Account / Region:** \`${AWS_ACCOUNT_ID}\` / \`${AWS_REGION}\`"
+            echo "- **Stack:** \`InklingPortalStack-${CDK_ENV_NAME}\`"
+            echo "- **Distribution ID:** \`${{ steps.cdk_outputs.outputs.distribution_id }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
