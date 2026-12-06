@@ -1,0 +1,280 @@
+<script lang="ts">
+  import type { DocumentFrontmatter } from '#lib/markdown/frontmatter.ts';
+  import type { IntegrityVerification } from '#lib/markdown/integrity.ts';
+  import { encodeCorpusRoutePath } from '#lib/search/helpers.ts';
+
+  interface Props {
+    path: string;
+    frontmatter: DocumentFrontmatter | null;
+    verification: IntegrityVerification;
+    contentLength: number;
+    etag: string;
+    onReloadIndex?: () => void;
+  }
+
+  let { path, frontmatter, verification, contentLength, etag, onReloadIndex }: Props = $props();
+
+  let shortComputed = $derived(verification.computed_hash.slice(0, 23));
+  let relationsHref = $derived(`/relations/${encodeCorpusRoutePath(path)}`);
+  let formattedSize = $derived(
+    contentLength >= 1024 ? `${(contentLength / 1024).toFixed(1)} KiB` : `${contentLength} B`,
+  );
+</script>
+
+<section class="provenance-card" aria-label="Document provenance and integrity">
+  {#if verification.status === 'verified'}
+    <div class="integrity-banner status-verified" role="status">
+      <span class="status-icon" aria-hidden="true">✓</span>
+      <div class="status-copy">
+        <strong>Verified · {shortComputed}…</strong>
+        <span class="status-sub">BLAKE3 digest matches active search index</span>
+      </div>
+    </div>
+  {:else if verification.status === 'archival_unindexed'}
+    <div class="integrity-banner status-warning" role="status">
+      <span class="status-icon" aria-hidden="true">▲</span>
+      <div class="status-copy">
+        <strong>Archival document · unverified against index</strong>
+        <span class="status-sub">
+          Outside Tier 3/4 search index · computed {shortComputed}…
+        </span>
+      </div>
+    </div>
+  {:else}
+    <div class="integrity-banner status-danger" role="alert">
+      <span class="status-icon" aria-hidden="true">✕</span>
+      <div class="status-copy">
+        <strong>Digest mismatch · prose withheld</strong>
+        <span class="status-sub">
+          Downloaded bytes do not match indexed BLAKE3 digest. Reload the search index to synchronize.
+        </span>
+        {#if onReloadIndex}
+          <button type="button" class="reload-index-btn" onclick={onReloadIndex}>
+            Reload index
+          </button>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  <dl class="meta-list">
+    <div class="meta-row">
+      <dt>Path</dt>
+      <dd class="mono-wrap">{path}</dd>
+    </div>
+
+    {#if frontmatter?.type}
+      <div class="meta-row">
+        <dt>Type</dt>
+        <dd>{frontmatter.type}</dd>
+      </div>
+    {/if}
+
+    {#if frontmatter?.resource}
+      <div class="meta-row">
+        <dt>Primary source</dt>
+        <dd class="mono-wrap">
+          <a href={frontmatter.resource} target="_blank" rel="noopener noreferrer">
+            {frontmatter.resource}
+          </a>
+        </dd>
+      </div>
+    {/if}
+
+    {#if frontmatter?.review_scope}
+      <div class="meta-row">
+        <dt>Review scope</dt>
+        <dd>{frontmatter.review_scope}</dd>
+      </div>
+    {/if}
+
+    {#if frontmatter?.trust}
+      <div class="meta-row">
+        <dt>Trust</dt>
+        <dd>{frontmatter.trust}</dd>
+      </div>
+    {/if}
+
+    {#if frontmatter?.lifecycle}
+      <div class="meta-row">
+        <dt>Lifecycle</dt>
+        <dd>{frontmatter.lifecycle}</dd>
+      </div>
+    {/if}
+
+    <div class="meta-row">
+      <dt>Payload</dt>
+      <dd class="mono-wrap">{formattedSize} · ETag {etag}</dd>
+    </div>
+
+    {#if frontmatter && frontmatter.sources.length > 0}
+      <div class="meta-row">
+        <dt>Declared sources</dt>
+        <dd>{frontmatter.sources.length} OKF source entries</dd>
+      </div>
+    {/if}
+  </dl>
+
+  {#if frontmatter && frontmatter.tags.length > 0}
+    <div class="tags-wrap" aria-label="Document tags">
+      {#each frontmatter.tags as tag (tag)}
+        <a class="tag-link" href="/search?tag={encodeURIComponent(tag)}">#{tag}</a>
+      {/each}
+    </div>
+  {/if}
+
+  <a class="explorer-link" href={relationsHref}>Explore citation relations →</a>
+</section>
+
+<style>
+  .provenance-card {
+    background-color: var(--surface-panel);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .integrity-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    background-color: var(--surface-banner);
+    border: 1px solid var(--border-subtle);
+    border-left-width: 3px;
+    border-radius: var(--radius-sm);
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+  }
+
+  .integrity-banner.status-verified {
+    border-left-color: var(--status-verified);
+    color: var(--status-verified);
+  }
+
+  .integrity-banner.status-warning {
+    border-left-color: var(--status-warning);
+    color: var(--status-warning);
+  }
+
+  .integrity-banner.status-danger {
+    border-left-color: var(--status-danger);
+    color: var(--status-danger);
+  }
+
+  .status-icon {
+    font-weight: 700;
+    line-height: 1.4;
+  }
+
+  .status-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .status-sub {
+    color: var(--ink-secondary);
+    font-size: 0.75rem;
+    line-height: 1.4;
+  }
+
+  .reload-index-btn {
+    align-self: flex-start;
+    margin-top: 6px;
+    min-height: 36px;
+    padding: 4px 12px;
+    background-color: var(--surface-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    color: var(--ink-primary);
+    cursor: pointer;
+  }
+
+  .meta-list {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .meta-row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .meta-row:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+
+  dt {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ink-muted);
+  }
+
+  dd {
+    margin: 0;
+    font-size: 0.84rem;
+    color: var(--ink-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .mono-wrap {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-variant-ligatures: none;
+  }
+
+  .tags-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .tag-link {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    padding: 2px 7px;
+    background-color: var(--surface-banner);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    color: var(--accent-primary);
+    text-decoration: none;
+  }
+
+  .tag-link:hover {
+    border-color: var(--border-strong);
+    color: var(--accent-bright);
+  }
+
+  .explorer-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 40px;
+    padding: 6px 12px;
+    background-color: var(--surface-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    color: var(--ink-primary);
+    text-decoration: none;
+  }
+
+  .explorer-link:hover {
+    background-color: var(--surface-hover);
+  }
+</style>

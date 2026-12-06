@@ -1,0 +1,321 @@
+/* Self-hosted Nordwand Mono v1.6.0 WOFF2 weights (Book, Regular, Medium, Bold) */
+@font-face {
+  font-family: 'Nordwand Mono';
+  src: url('/fonts/NordwandMono-Book.woff2') format('woff2');
+  font-weight: 350;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Nordwand Mono';
+  src: url('/fonts/NordwandMono-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Nordwand Mono';
+  src: url('/fonts/NordwandMono-Medium.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Nordwand Mono';
+  src: url('/fonts/NordwandMono-Bold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Canonical Deep Ink & Steel-Blue Slate dark-mode tokens (.specs/portal/specs/07-design-guide.md) */
+:root,
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Surfaces: stepped midnight-ink slates */
+  --surface-canvas: #090d14;
+  --surface-banner: #0d131d;
+  --surface-panel: #131c2b;
+  --surface-elevated: #192438;
+  --surface-accent-subtle: rgba(114, 168, 208, 0.1);
+  --surface-hover: #1b283d;
+
+  /* Ink & typography (all >= 4.5:1 WCAG 2.2 AA across every surface) */
+  --ink-primary: #e9eff8;
+  --ink-secondary: #9eb3cc;
+  --ink-muted: #7e95b3;
+
+  /* Borders & focus rings */
+  --border-subtle: #223149;
+  --border-strong: #5276a4;
+  --border-corner: #2e4566;
+  --border-divider: #2c3f5c;
+  --grid-line: #1e2d44;
+  --focus-ring: #8bc0e8;
+
+  /* Mascot-derived brand & link accents */
+  --accent-primary: #72a8d0;
+  --accent-bright: #a2d0f2;
+  --accent-rule-end: #365275;
+  --link-default: #8bc0e8;
+  --accent-parchment: #e6d6bc;
+  --accent-crimson: #cc5561;
+  --accent-gold: #e0be72;
+
+  /* Semantic status (always paired with explicit text labels + icons) */
+  --status-verified: #7ecfa4;
+  --status-warning: #e0be72;
+  --status-danger: #e27680;
+
+  /* Typography */
+  --font-mono: 'Nordwand Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-prose: system-ui, -apple-system, 'Segoe UI', sans-serif;
+
+  /* Layout & shape */
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --measure-prose: 70ch;
+  --max-width-portal: 1360px;
+  --header-height: 56px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-prose);
+  font-size: 16px;
+  line-height: 1.65;
+  overflow-x: clip;
+}
+
+a {
+  color: var(--link-default);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+a:hover {
+  color: var(--accent-bright);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-family: var(--font-mono);
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+  scroll-margin-top: calc(var(--header-height) + 20px);
+}
+
+code,
+pre,
+kbd {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+  font-feature-settings:
+    'liga' 0,
+    'dlig' 0,
+    'calt' 0;
+}
+
+button,
+input,
+select {
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  color: var(--ink-primary);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 1000;
+  padding: 10px 14px;
+  background: var(--surface-elevated);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  text-decoration: none;
+  transform: translateY(-200%);
+}
+
+.skip-link:focus-visible {
+  transform: translateY(0);
+}
+
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 1.25rem 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.table-wrap th,
+.table-wrap td {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: top;
+}
+
+.table-wrap th {
+  background: var(--surface-panel);
+  font-family: var(--font-mono);
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+/* Long-form document prose (.specs/portal/specs/07-design-guide.md) */
+.prose {
+  max-width: var(--measure-prose);
+  font-family: var(--font-prose);
+  font-size: 1rem;
+  line-height: 1.65;
+  color: var(--ink-primary);
+}
+
+.prose h1 {
+  font-size: clamp(1.5rem, 2.5vw, 2.125rem);
+  font-weight: 700;
+  line-height: 1.18;
+  letter-spacing: -0.022em;
+  margin: 0 0 1rem;
+}
+
+.prose h2 {
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  margin: 2rem 0 0.75rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.prose h3 {
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  margin: 1.5rem 0 0.5rem;
+}
+
+.prose p,
+.prose ul,
+.prose ol {
+  margin: 0 0 1.05rem;
+}
+
+.prose li {
+  margin-bottom: 0.4rem;
+}
+
+.prose blockquote {
+  margin: 1.25rem 0;
+  padding: 0.5rem 1rem;
+  border-left: 3px solid var(--accent-primary);
+  background: var(--surface-panel);
+  color: var(--ink-secondary);
+}
+
+.prose code {
+  background: var(--surface-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 0.1rem 0.35rem;
+  font-size: 0.84375rem;
+  overflow-wrap: anywhere;
+}
+
+.prose pre {
+  background: var(--surface-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 0.85rem 1rem;
+  overflow-x: auto;
+  font-size: 0.84375rem;
+  line-height: 1.55;
+}
+
+.prose pre code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+.prose a[data-footnote-ref],
+.prose a[data-footnote-backref] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0 4px;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  scroll-margin-top: 76px;
+}
+
+.prose section.footnotes {
+  margin-top: 2.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 0.925rem;
+  color: var(--ink-secondary);
+}
+
+.prose section.footnotes li {
+  scroll-margin-top: 76px;
+}
+
+/* Stronger reduced-motion commitment (.specs/design-guidelines.md) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

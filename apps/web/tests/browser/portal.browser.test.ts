@@ -1,0 +1,153 @@
+import '#lib/styles/tokens.css';
+import axe from 'axe-core';
+import { mount, unmount } from 'svelte';
+import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { page } from 'vite-plus/test/browser';
+import InklingBanner from '#lib/components/InklingBanner.svelte';
+import { renderMarkdownDocument } from '#lib/markdown/render.ts';
+import { PortalSearchClient } from '#lib/search/client.svelte.ts';
+
+const mountedCleanups: (() => void)[] = [];
+
+afterEach(() => {
+  while (mountedCleanups.length > 0) {
+    const fn = mountedCleanups.pop();
+    fn?.();
+  }
+  document.body.innerHTML = '';
+});
+
+describe('Dedicated okf-search-wasm Web Worker hydration and queries', () => {
+  it('hydrates real OSNM/OSNS shards off-thread through meta_ready -> regions_ready and runs lookup/search/relations', async () => {
+    const client = new PortalSearchClient();
+    const manifestUrl = new URL('../fixtures/sharded/manifest.osnm', import.meta.url).href;
+
+    client.start(manifestUrl);
+    const initRes = await client.initIndex(manifestUrl, false);
+    expect(initRes.ok).toBe(true);
+    expect(client.stage).toBe('regions_ready');
+
+    const lookupRes = await client.lookup({
+      by: 'path',
+      value: 'notes/article/inkling-ikv.md',
+    });
+    expect(lookupRes.ok).toBe(true);
+    if (lookupRes.ok) {
+      expect(lookupRes.value.items.length).toBeGreaterThan(0);
+      const seedId = lookupRes.value.items[0]?.entity_id;
+      expect(seedId).toBeDefined();
+      if (seedId !== undefined) {
+        const relRes = await client.relations({
+          seed_id: seedId,
+          direction: 'both',
+          depth: 1,
+        });
+        expect(relRes.ok).toBe(true);
+        if (relRes.ok) {
+          expect(relRes.value.edges.length).toBeGreaterThan(0);
+        }
+      }
+    }
+
+    const searchRes = await client.search({
+      query: 'Walsh-Hadamard',
+      intent: 'auto',
+      options: { ranking: 'fusion' },
+      limits: { limit: 10 },
+    });
+    expect(searchRes.ok).toBe(true);
+    if (searchRes.ok) {
+      expect(
+        searchRes.value.items.some((i) => i.relative_path === 'notes/article/inkling-ikv.md'),
+      ).toBe(true);
+    }
+
+    const diagRes = await client.diagnostics({ limit: 50 });
+    expect(diagRes.ok).toBe(true);
+
+    client.dispose();
+  });
+});
+
+describe('Browser DOMPurify XSS sanitization and Markdown rendering', () => {
+  it('strips malicious script/iframe/onerror/javascript: vectors and preserves tables, footnotes, and internal links', () => {
+    const hostileMd = `
+# Benchmark Report
+
+<script>window.__xss = 1;</script>
+<iframe src="https://evil.example"></iframe>
+<img src="x" onerror="window.__xss = 2" alt="bad" />
+<a href="javascript:alert(1)">raw-evil</a>
+
+[Evil](javascript:alert(1))
+[Sibling](../github/erisinky.md#bench)
+[External](https://arxiv.org/abs/2510.12872)
+
+Claim with footnote.[^f1]
+
+| Engine | Tok/s |
+|---|---|
+| erisinky | 63 |
+
+[^f1]: Supporting citation.
+`;
+
+    const rendered = renderMarkdownDocument(hostileMd, 'notes/article/inkling-ikv.md');
+    expect(rendered.html).not.toContain('<script');
+    expect(rendered.html).not.toContain('<iframe');
+    expect(rendered.html).not.toContain('onerror');
+    expect(rendered.html).not.toContain('javascript:');
+    expect(rendered.html).toContain('href="/doc/notes/github/erisinky.md#bench"');
+    expect(rendered.html).toContain('rel="noopener noreferrer"');
+    expect(rendered.html).toContain('<div class="table-wrap" tabindex="0">');
+    expect(rendered.headings.some((h) => h.id === 'benchmark-report')).toBe(true);
+  });
+});
+
+describe('Approved L2a Sharp Dense ASCII hero banner visual, font, responsive & WCAG 2.2 AA guards', () => {
+  it('loads Nordwand Mono, locks ASCII ligatures off, has zero overflow across 320/768/1360px, and passes axe-core WCAG 2.2 AA', async () => {
+    document.documentElement.dataset['theme'] = 'dark';
+    const main = document.createElement('main');
+    document.body.appendChild(main);
+
+    const instance = mount(InklingBanner, { target: main });
+    mountedCleanups.push(() => {
+      void unmount(instance);
+    });
+
+    await document.fonts.load("500 12px 'Nordwand Mono'");
+    await document.fonts.ready;
+    expect(document.fonts.check("500 12px 'Nordwand Mono'")).toBe(true);
+
+    const ascii = main.querySelector<HTMLElement>('pre.ascii-art');
+    expect(ascii).not.toBeNull();
+    if (ascii !== null) {
+      expect(ascii.getAttribute('role')).toBe('img');
+      expect((ascii.getAttribute('aria-label') ?? '').length).toBeGreaterThan(10);
+      const computed = getComputedStyle(ascii);
+      expect(computed.fontVariantLigatures).toBe('none');
+    }
+
+    for (const width of [320, 768, 1360]) {
+      await page.viewport(width, 900);
+      // Allow browser layout reflow to settle.
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      expect(
+        document.documentElement.scrollWidth,
+        `expected zero horizontal overflow at ${width}px`,
+      ).toBeLessThanOrEqual(window.innerWidth);
+    }
+
+    await page.viewport(1360, 900);
+    const axeResults = await axe.run(document.body, {
+      runOnly: {
+        type: 'tag',
+        values: ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'],
+      },
+    });
+    expect(
+      axeResults.violations,
+      `axe-core WCAG 2.2 AA violations: ${JSON.stringify(axeResults.violations, null, 2)}`,
+    ).toEqual([]);
+  });
+});
