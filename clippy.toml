@@ -1,0 +1,6 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+too-many-arguments-threshold = 6
+doc-valid-idents = ["..", "CloudFront", "EventBridge", "ETag", "ETags", "SvelteKit", "JavaScript", "TypeScript", "OpenAlex", "WebAssembly", "HeadObject", "GetObject", "PutObject", "ListObjectsV2", "PutObjectTagging", "NoSuchKey", "MemoryIndex", "ShardManifest", "DOMPurify", "KiB", "MiB", "GiB"]
+

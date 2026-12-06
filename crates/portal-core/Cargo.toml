@@ -1,0 +1,31 @@
+[package]
+name = "portal-core"
+description = "Pure hexagonal domain engine, CloudFront custom-policy RSA-SHA256 signer, and okf-search index rebuilder for the Inkling Research Portal."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+blake3.workspace = true
+futures.workspace = true
+okf-search.workspace = true
+percent-encoding.workspace = true
+portal-types.workspace = true
+rsa.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+rand.workspace = true
+tokio.workspace = true

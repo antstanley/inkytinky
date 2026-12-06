@@ -1,0 +1,23 @@
+# Local VCS & OS metadata
+.DS_Store
+.jj/
+
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Node / TypeScript / SvelteKit / CDK build outputs
+node_modules/
+apps/web/build/
+apps/web/.svelte-kit/
+infra/cdk.out/
+.vitest/
+*.tsbuildinfo
+
+# Local dev index & secrets (never commit private keys or tokens)
+.dev-local/
+.env
+.env.local
+.env.*.local
+*.pem
+*.key

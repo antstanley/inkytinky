@@ -1,0 +1,82 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/portal-types",
+    "crates/portal-core",
+    "crates/portal-aws",
+    "crates/api-lambda",
+    "crates/indexer-lambda",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/antstanley/inkling-research-graph"
+rust-version = "1.88"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+exit = "deny"
+arithmetic_side_effects = "deny"
+integer_division = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+# Pedantic lints relaxed workspace-wide because domain types intentionally mirror
+# module names (e.g. `error::CoreError`) and Result-returning methods document
+# error semantics at the crate/trait boundary rather than repeating `# Errors`.
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+[workspace.dependencies]
+portal-types = { path = "crates/portal-types", version = "0.1.0" }
+portal-core = { path = "crates/portal-core", version = "0.1.0" }
+portal-aws = { path = "crates/portal-aws", version = "0.1.0" }
+
+okf-search = { git = "https://github.com/antstanley/okf-search.git", rev = "97c2b1d67fb23bd8df8f3bcf6a1aabb62f77ffc3", default-features = false }
+
+async-trait = "0.1"
+aws-config = { version = "1.5", features = ["behavior-version-latest"] }
+aws_lambda_events = { version = "0.16", default-features = false, features = ["sqs"] }
+aws-sdk-cloudfront = "1.64"
+aws-sdk-s3 = "1.78"
+aws-sdk-secretsmanager = "1.64"
+base64 = "0.22"
+blake3 = { version = "1.8", default-features = false, features = ["std"] }
+futures = "0.3"
+http = "1.2"
+jsonschema = "0.46"
+lambda_http = { version = "0.14", default-features = false, features = ["apigw_http"] }
+lambda_runtime = "0.13"
+percent-encoding = "2.3"
+proptest = "1.11"
+rand = "0.8"
+rsa = { version = "0.9", features = ["sha2", "pem"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+tokio = { version = "1.43", features = ["macros", "rt", "sync", "time", "net", "io-util", "fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

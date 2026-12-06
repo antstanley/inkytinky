@@ -1,0 +1,440 @@
+//! S3 adapters implementing `CorpusStore` and `IndexStorage` with conditional `If-Match` commits.
+
+use async_trait::async_trait;
+use aws_sdk_s3::Client;
+use aws_sdk_s3::error::SdkError;
+use aws_sdk_s3::primitives::ByteStream;
+use aws_sdk_s3::types::{Tag, Tagging};
+use portal_core::CoreError;
+use portal_core::event_decode::normalize_etag;
+use portal_core::ports::{CorpusStore, IndexStorage, ManifestObject};
+use portal_types::limits::{CORPUS_DOCUMENT_BYTES_MAX, DEFAULT_BUNDLE_KEY};
+use portal_types::{
+    BundleKey, ContentHash, CorpusDocumentMeta, CorpusPath, IncludePrefix, S3ObjectKey, Timestamp,
+};
+use tracing::warn;
+
+use crate::AwsError;
+
+const GENERATION_METADATA_KEY: &str = "generation-id";
+const BLAKE3_METADATA_KEY: &str = "blake3";
+const LIST_OBJECTS_PAGES_MAX: usize = 500;
+
+/// S3-backed read-only [`CorpusStore`] over the private `corpus/` prefix.
+#[derive(Clone)]
+pub struct S3CorpusStore {
+    client: Client,
+    bucket: String,
+    bundle_key: BundleKey,
+}
+
+impl S3CorpusStore {
+    /// Constructs an `S3CorpusStore` targeting `bucket` under `DEFAULT_BUNDLE_KEY`.
+    pub fn new(client: Client, bucket: impl Into<String>) -> Result<Self, CoreError> {
+        let bucket_name = bucket.into();
+        if bucket_name.trim().is_empty() {
+            return Err(CoreError::InvalidRequest {
+                message: "S3 bucket name must be non-empty".to_owned(),
+            });
+        }
+        let bundle_key = BundleKey::parse(DEFAULT_BUNDLE_KEY)?;
+        assert_ne!(bucket_name.trim(), "");
+        Ok(Self {
+            client,
+            bucket: bucket_name,
+            bundle_key,
+        })
+    }
+}
+
+#[async_trait]
+impl CorpusStore for S3CorpusStore {
+    async fn head_document(
+        &self,
+        path: &CorpusPath,
+    ) -> Result<Option<CorpusDocumentMeta>, CoreError> {
+        let s3_key = path.to_s3_corpus_key();
+        let result = self
+            .client
+            .head_object()
+            .bucket(&self.bucket)
+            .key(s3_key.as_str())
+            .send()
+            .await;
+
+        let output = match result {
+            Ok(out) => out,
+            Err(err) => {
+                if is_s3_not_found(&err) {
+                    return Ok(None);
+                }
+                return Err(map_s3_error("HeadObject", &err).into());
+            }
+        };
+
+        let etag = output
+            .e_tag()
+            .map(normalize_etag)
+            .filter(|e| !e.is_empty())
+            .unwrap_or_else(|| "unknown".to_owned());
+        let byte_len = u64::try_from(output.content_length().unwrap_or(0).max(0)).unwrap_or(0);
+        let last_modified = output.last_modified().map_or_else(
+            || Timestamp::from_unix_secs(0),
+            |dt| Timestamp::from_unix_secs(dt.secs()),
+        );
+        let source_hash = output
+            .metadata()
+            .and_then(|m| m.get(BLAKE3_METADATA_KEY))
+            .and_then(|v| ContentHash::parse(v).ok());
+
+        assert_eq!(s3_key.as_str(), path.to_s3_corpus_key().as_str());
+        Ok(Some(CorpusDocumentMeta {
+            bundle_key: self.bundle_key.clone(),
+            relative_path: path.clone(),
+            s3_key,
+            etag,
+            byte_len,
+            last_modified,
+            source_hash,
+        }))
+    }
+
+    async fn get_document(&self, path: &CorpusPath) -> Result<Option<Vec<u8>>, CoreError> {
+        let s3_key = path.to_s3_corpus_key();
+        let result = self
+            .client
+            .get_object()
+            .bucket(&self.bucket)
+            .key(s3_key.as_str())
+            .send()
+            .await;
+
+        let output = match result {
+            Ok(out) => out,
+            Err(err) => {
+                if is_s3_not_found(&err) {
+                    return Ok(None);
+                }
+                return Err(map_s3_error("GetObject", &err).into());
+            }
+        };
+
+        let declared_len = u64::try_from(output.content_length().unwrap_or(0).max(0)).unwrap_or(0);
+        if declared_len > CORPUS_DOCUMENT_BYTES_MAX {
+            // Return an explicit oversized sentinel buffer so caller's admission policy excludes it cleanly.
+            let oversized_len = usize::try_from(CORPUS_DOCUMENT_BYTES_MAX)
+                .unwrap_or(4_194_304)
+                .saturating_add(1);
+            return Ok(Some(vec![b' '; oversized_len]));
+        }
+
+        let collected = output
+            .body
+            .collect()
+            .await
+            .map_err(|err| AwsError::Upstream {
+                message: format!("failed reading S3 GetObject body for {s3_key}: {err}"),
+            })?;
+        let bytes = collected.into_bytes().to_vec();
+        assert_eq!(s3_key.as_str(), path.to_s3_corpus_key().as_str());
+        Ok(Some(bytes))
+    }
+
+    async fn list_prefix(&self, prefix: &IncludePrefix) -> Result<Vec<CorpusPath>, CoreError> {
+        let s3_prefix = format!("corpus/{}", prefix.as_str());
+        let mut paths = Vec::new();
+        let mut continuation: Option<String> = None;
+        let mut pages: usize = 0;
+
+        while pages < LIST_OBJECTS_PAGES_MAX {
+            pages = pages.saturating_add(1);
+            let mut req = self
+                .client
+                .list_objects_v2()
+                .bucket(&self.bucket)
+                .prefix(&s3_prefix);
+            if let Some(token) = &continuation {
+                req = req.continuation_token(token);
+            }
+            let out = req
+                .send()
+                .await
+                .map_err(|err| CoreError::from(map_s3_error("ListObjectsV2", &err)))?;
+
+            for obj in out.contents() {
+                if let Some(key) = obj.key()
+                    && let Some(rel) = key.strip_prefix("corpus/")
+                    && let Ok(corpus_path) = CorpusPath::parse(rel)
+                {
+                    paths.push(corpus_path);
+                }
+            }
+
+            if out.is_truncated() == Some(true) {
+                continuation = out.next_continuation_token().map(str::to_owned);
+                if continuation.is_none() {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        paths.sort();
+        paths.dedup();
+        assert!(pages <= LIST_OBJECTS_PAGES_MAX);
+        Ok(paths)
+    }
+}
+
+/// S3-backed [`IndexStorage`] over `index/` and `index-state/` with `If-Match` manifest commits.
+#[derive(Clone)]
+pub struct S3IndexStorage {
+    client: Client,
+    bucket: String,
+}
+
+impl S3IndexStorage {
+    /// Constructs an `S3IndexStorage` targeting `bucket`.
+    pub fn new(client: Client, bucket: impl Into<String>) -> Result<Self, CoreError> {
+        let bucket_name = bucket.into();
+        if bucket_name.trim().is_empty() {
+            return Err(CoreError::InvalidRequest {
+                message: "S3 bucket name must be non-empty".to_owned(),
+            });
+        }
+        assert_ne!(bucket_name.trim(), "");
+        Ok(Self {
+            client,
+            bucket: bucket_name,
+        })
+    }
+}
+
+#[async_trait]
+impl IndexStorage for S3IndexStorage {
+    async fn get_scope(&self) -> Result<Vec<u8>, CoreError> {
+        let key = S3ObjectKey::for_index_state_file("scope.json")?;
+        let output = self
+            .client
+            .get_object()
+            .bucket(&self.bucket)
+            .key(key.as_str())
+            .send()
+            .await
+            .map_err(|err| {
+                if is_s3_not_found(&err) {
+                    CoreError::IndexNotReady {
+                        message: "index-state/scope.json missing from corpus bucket".to_owned(),
+                    }
+                } else {
+                    map_s3_error("GetObject(scope.json)", &err).into()
+                }
+            })?;
+        let collected = output
+            .body
+            .collect()
+            .await
+            .map_err(|err| AwsError::Upstream {
+                message: format!("failed reading index-state/scope.json body: {err}"),
+            })?;
+        let bytes = collected.into_bytes().to_vec();
+        assert_ne!(bytes.len(), 0);
+        Ok(bytes)
+    }
+
+    async fn get_manifest(&self, key: &S3ObjectKey) -> Result<Option<ManifestObject>, CoreError> {
+        let result = self
+            .client
+            .get_object()
+            .bucket(&self.bucket)
+            .key(key.as_str())
+            .send()
+            .await;
+
+        let output = match result {
+            Ok(out) => out,
+            Err(err) => {
+                if is_s3_not_found(&err) {
+                    return Ok(None);
+                }
+                return Err(map_s3_error("GetObject(manifest)", &err).into());
+            }
+        };
+
+        let etag = output
+            .e_tag()
+            .map(normalize_etag)
+            .filter(|e| !e.is_empty())
+            .unwrap_or_else(|| "unknown".to_owned());
+        let last_modified = output.last_modified().map_or_else(
+            || Timestamp::from_unix_secs(0),
+            |dt| Timestamp::from_unix_secs(dt.secs()),
+        );
+        let generation_id = output
+            .metadata()
+            .and_then(|m| m.get(GENERATION_METADATA_KEY))
+            .cloned();
+        let collected = output
+            .body
+            .collect()
+            .await
+            .map_err(|err| AwsError::Upstream {
+                message: format!("failed reading manifest body for {key}: {err}"),
+            })?;
+        let bytes = collected.into_bytes().to_vec();
+        assert_ne!(etag, "");
+        Ok(Some(ManifestObject {
+            bytes,
+            etag,
+            last_modified,
+            generation_id,
+        }))
+    }
+
+    async fn get_shard(&self, key: &S3ObjectKey) -> Result<Vec<u8>, CoreError> {
+        let output = self
+            .client
+            .get_object()
+            .bucket(&self.bucket)
+            .key(key.as_str())
+            .send()
+            .await
+            .map_err(|err| CoreError::from(map_s3_error("GetObject(shard)", &err)))?;
+        let collected = output
+            .body
+            .collect()
+            .await
+            .map_err(|err| AwsError::Upstream {
+                message: format!("failed reading shard body for {key}: {err}"),
+            })?;
+        let bytes = collected.into_bytes().to_vec();
+        assert_ne!(bytes.len(), 0);
+        Ok(bytes)
+    }
+
+    async fn put_shard(
+        &self,
+        key: &S3ObjectKey,
+        bytes: Vec<u8>,
+        immutable: bool,
+    ) -> Result<(), CoreError> {
+        assert_ne!(bytes.len(), 0);
+        let cache_control = if immutable {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-store"
+        };
+        self.client
+            .put_object()
+            .bucket(&self.bucket)
+            .key(key.as_str())
+            .content_type("application/octet-stream")
+            .cache_control(cache_control)
+            .body(ByteStream::from(bytes))
+            .send()
+            .await
+            .map_err(|err| CoreError::from(map_s3_error("PutObject(shard)", &err)))?;
+        Ok(())
+    }
+
+    async fn put_manifest_conditional(
+        &self,
+        key: &S3ObjectKey,
+        bytes: Vec<u8>,
+        prior_etag: Option<&str>,
+        cache_control: &str,
+        generation_id: &str,
+    ) -> Result<String, CoreError> {
+        assert_ne!(bytes.len(), 0);
+        assert_ne!(generation_id.trim(), "");
+
+        let mut req = self
+            .client
+            .put_object()
+            .bucket(&self.bucket)
+            .key(key.as_str())
+            .content_type("application/json; charset=utf-8")
+            .cache_control(cache_control)
+            .metadata(GENERATION_METADATA_KEY, generation_id)
+            .body(ByteStream::from(bytes));
+
+        req = match prior_etag {
+            Some(etag) => req.if_match(format!("\"{}\"", normalize_etag(etag))),
+            None => req.if_none_match("*"),
+        };
+
+        let output = req
+            .send()
+            .await
+            .map_err(|err| CoreError::from(map_s3_error("PutObject(manifest)", &err)))?;
+        let new_etag = output
+            .e_tag()
+            .map(normalize_etag)
+            .filter(|e| !e.is_empty())
+            .unwrap_or_else(|| "committed".to_owned());
+        assert_ne!(new_etag, "");
+        Ok(new_etag)
+    }
+
+    async fn tag_shard_retired(&self, key: &S3ObjectKey) -> Result<(), CoreError> {
+        let tag = Tag::builder()
+            .key("retired")
+            .value("true")
+            .build()
+            .map_err(|err| CoreError::Internal {
+                message: format!("failed building S3 retired tag: {err}"),
+            })?;
+        let tagging =
+            Tagging::builder()
+                .tag_set(tag)
+                .build()
+                .map_err(|err| CoreError::Internal {
+                    message: format!("failed building S3 tagging payload: {err}"),
+                })?;
+        self.client
+            .put_object_tagging()
+            .bucket(&self.bucket)
+            .key(key.as_str())
+            .tagging(tagging)
+            .send()
+            .await
+            .map_err(|err| CoreError::from(map_s3_error("PutObjectTagging", &err)))?;
+        Ok(())
+    }
+
+    async fn clear_shard_retired_tag(&self, key: &S3ObjectKey) -> Result<(), CoreError> {
+        let result = self
+            .client
+            .delete_object_tagging()
+            .bucket(&self.bucket)
+            .key(key.as_str())
+            .send()
+            .await;
+        if let Err(err) = result
+            && !is_s3_not_found(&err)
+        {
+            warn!(key = %key, error = %err, "failed clearing S3 retired tag on re-uploaded shard");
+        }
+        Ok(())
+    }
+}
+
+fn is_s3_not_found<E>(err: &SdkError<E>) -> bool {
+    err.raw_response()
+        .is_some_and(|raw| raw.status().as_u16() == 404)
+}
+
+fn map_s3_error<E: std::fmt::Display>(op: &str, err: &SdkError<E>) -> AwsError {
+    let status = err.raw_response().map(|raw| raw.status().as_u16());
+    match status {
+        Some(412 | 409) => AwsError::PreconditionFailed {
+            message: format!("S3 {op} conditional precondition failed (HTTP 412)"),
+        },
+        Some(429 | 503) => AwsError::Throttled {
+            message: format!("S3 {op} throttled or unavailable"),
+        },
+        _ => AwsError::Upstream {
+            message: format!("S3 {op} failed: {err}"),
+        },
+    }
+}

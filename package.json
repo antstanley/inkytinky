@@ -1,0 +1,21 @@
+{
+  "name": "inkling-research-graph-portal",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.17.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "check:web": "pnpm --filter web check",
+    "check:infra": "pnpm --filter infra check",
+    "check": "pnpm run check:web && pnpm run check:infra",
+    "test:web": "pnpm --filter web test",
+    "test:infra": "pnpm --filter infra test",
+    "test": "pnpm run test:web && pnpm run test:infra",
+    "build:web": "pnpm --filter web build",
+    "synth:infra": "pnpm --filter infra synth",
+    "knip": "pnpm --filter web knip && pnpm --filter infra knip"
+  }
+}

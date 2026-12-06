@@ -1,0 +1,28 @@
+[package]
+name = "api-lambda"
+description = "AWS Lambda HTTP API driving adapter for the Inkling Research Portal."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+http.workspace = true
+lambda_http.workspace = true
+percent-encoding.workspace = true
+portal-aws.workspace = true
+portal-core.workspace = true
+portal-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+rand.workspace = true
+rsa.workspace = true
