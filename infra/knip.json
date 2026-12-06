@@ -1,0 +1,8 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": ["bin/portal.ts!", "tests/**/*.test.ts", "vite.config.ts"],
+  "project": ["bin/**/*.ts!", "lib/**/*.ts!", "tests/**/*.ts"],
+  "ignore": ["cdk.out/**", "lib/spa-rewrite.js"],
+  "ignoreBinaries": ["vp", "cdk", "tsx"],
+  "ignoreDependencies": ["aws-cdk", "tsx"]
+}

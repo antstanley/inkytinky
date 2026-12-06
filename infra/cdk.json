@@ -1,0 +1,12 @@
+{
+  "app": "pnpm exec tsx bin/portal.ts",
+  "watch": {
+    "include": ["**"],
+    "exclude": ["cdk.out", "node_modules", "tests/**"]
+  },
+  "context": {
+    "@aws-cdk/aws-s3:createDefaultLoggingPolicy": true,
+    "@aws-cdk/aws-cloudfront:defaultSecurityPolicyTLSv1.2_2021": true,
+    "@aws-cdk/core:validateSnapshotRemovalPolicy": true
+  }
+}

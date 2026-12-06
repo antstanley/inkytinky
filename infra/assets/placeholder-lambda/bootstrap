@@ -1,0 +1,4 @@
+#!/bin/sh
+# Placeholder asset for offline `cdk synth` and template assertion tests.
+# Real deployments pass compiled `cargo lambda build --release --arm64` output directories.
+exit 1

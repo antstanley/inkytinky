@@ -1,0 +1,92 @@
+import * as v from 'valibot';
+
+const SIGNED_URL_TTL_SECONDS_MIN = 30;
+const SIGNED_URL_TTL_SECONDS_DEFAULT = 300;
+const SIGNED_URL_TTL_SECONDS_MAX = 900;
+const FULL_REBUILD_BATCH_THRESHOLD_MIN = 1;
+const FULL_REBUILD_BATCH_THRESHOLD_DEFAULT = 200;
+const FULL_REBUILD_BATCH_THRESHOLD_MAX = 1_000;
+const S3_FETCH_CONCURRENCY_MIN = 1;
+const S3_FETCH_CONCURRENCY_DEFAULT = 32;
+const S3_FETCH_CONCURRENCY_MAX = 64;
+const S3_UPLOAD_CONCURRENCY_MIN = 1;
+const S3_UPLOAD_CONCURRENCY_DEFAULT = 16;
+const S3_UPLOAD_CONCURRENCY_MAX = 32;
+export const INDEXER_LAMBDA_MEMORY_MIB = 1_024;
+export const INDEXER_LAMBDA_TIMEOUT_SECONDS = 60;
+export const SQS_VISIBILITY_TIMEOUT_SECONDS = 300;
+export const SQS_FIFO_BATCH_SIZE_MAX = 10;
+export const SQS_MAX_RECEIVE_COUNT = 5;
+export const SHARD_RETIRED_EXPIRY_DAYS = 1;
+
+const NonEmptyStringSchema = v.pipe(v.string(), v.trim(), v.minLength(1));
+
+const PortalStackConfigSchema = v.strictObject({
+  envName: v.optional(v.picklist(['dev', 'staging', 'prod']), 'dev'),
+  bundleKey: v.optional(v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9._-]{0,127}$/)), 'inkling'),
+  signingPublicKeyPem: NonEmptyStringSchema,
+  signingKeySecretArn: v.pipe(
+    NonEmptyStringSchema,
+    v.regex(/^arn:aws:secretsmanager:[a-z0-9-]+:\d{12}:secret:.+$/),
+  ),
+  originVerifySecretArn: v.pipe(
+    NonEmptyStringSchema,
+    v.regex(/^arn:aws:secretsmanager:[a-z0-9-]+:\d{12}:secret:.+$/),
+  ),
+  originVerifyHeaderValue: NonEmptyStringSchema,
+  signedUrlTtlSeconds: v.optional(
+    v.pipe(
+      v.number(),
+      v.integer(),
+      v.minValue(SIGNED_URL_TTL_SECONDS_MIN),
+      v.maxValue(SIGNED_URL_TTL_SECONDS_MAX),
+    ),
+    SIGNED_URL_TTL_SECONDS_DEFAULT,
+  ),
+  fullRebuildBatchThreshold: v.optional(
+    v.pipe(
+      v.number(),
+      v.integer(),
+      v.minValue(FULL_REBUILD_BATCH_THRESHOLD_MIN),
+      v.maxValue(FULL_REBUILD_BATCH_THRESHOLD_MAX),
+    ),
+    FULL_REBUILD_BATCH_THRESHOLD_DEFAULT,
+  ),
+  s3FetchConcurrency: v.optional(
+    v.pipe(
+      v.number(),
+      v.integer(),
+      v.minValue(S3_FETCH_CONCURRENCY_MIN),
+      v.maxValue(S3_FETCH_CONCURRENCY_MAX),
+    ),
+    S3_FETCH_CONCURRENCY_DEFAULT,
+  ),
+  s3UploadConcurrency: v.optional(
+    v.pipe(
+      v.number(),
+      v.integer(),
+      v.minValue(S3_UPLOAD_CONCURRENCY_MIN),
+      v.maxValue(S3_UPLOAD_CONCURRENCY_MAX),
+    ),
+    S3_UPLOAD_CONCURRENCY_DEFAULT,
+  ),
+  apiLambdaCodeDir: v.optional(NonEmptyStringSchema),
+  indexerLambdaCodeDir: v.optional(NonEmptyStringSchema),
+});
+
+/** Validated deployment configuration for [`PortalStack`]. */
+export type PortalStackConfig = v.InferOutput<typeof PortalStackConfigSchema>;
+
+/** Parses and enforces all declared limits on stack configuration at synthesis time. */
+export function parsePortalStackConfig(raw: unknown): PortalStackConfig {
+  const parsed = v.safeParse(PortalStackConfigSchema, raw);
+  if (!parsed.success) {
+    const summary = parsed.issues.map((issue) => issue.message).join('; ');
+    throw new Error(`Invalid PortalStackConfig: ${summary}`);
+  }
+  const cfg = parsed.output;
+  if (!cfg.signingPublicKeyPem.includes('BEGIN PUBLIC KEY')) {
+    throw new Error('signingPublicKeyPem must be an SPKI PEM-encoded RSA public key');
+  }
+  return cfg;
+}
