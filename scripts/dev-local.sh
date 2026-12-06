@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+PORT="${PORTAL_DEV_PORT:-8787}"
+PUBLIC_HOST="${PORTAL_PUBLIC_HOST:-localhost:5173}"
+INDEX_DIR="${INDEX_OUT_DIR:-$ROOT_DIR/.dev-local/index}"
+
+if [[ ! -f "$INDEX_DIR/manifest.osnm" ]]; then
+  "$ROOT_DIR/scripts/dev-index.sh"
+fi
+
+echo "Starting local portal-dev API/index/signed-corpus server on 127.0.0.1:$PORT ..."
+cargo run --package api-lambda --features local-dev --bin portal-dev -- \
+  serve "$ROOT_DIR" "$INDEX_DIR" "$PORT" "$PUBLIC_HOST" &
+API_PID=$!
+
+cleanup() {
+  if kill -0 "$API_PID" 2>/dev/null; then
+    kill "$API_PID" 2>/dev/null || true
+    wait "$API_PID" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT INT TERM
+
+for _ in $(seq 1 40); do
+  if curl -fsS "http://127.0.0.1:$PORT/api/v1/health" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.25
+done
+
+echo "Starting SvelteKit 3 dev server on http://$PUBLIC_HOST (proxying to 127.0.0.1:$PORT) ..."
+PORTAL_DEV_BACKEND="http://127.0.0.1:$PORT" pnpm --filter web dev

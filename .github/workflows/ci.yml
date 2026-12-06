@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust backend & Lambdas
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy (all targets & features)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Unit, property, and integration tests
+        run: cargo nextest run --workspace
+
+      - name: Doc tests
+        run: cargo test --doc --workspace
+
+  web:
+    name: SvelteKit 3 Web SPA
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: pnpm --filter web exec playwright install chromium --with-deps
+
+      - name: Sync SvelteKit types
+        run: pnpm --filter web exec svelte-kit sync
+
+      - name: Format, lint, typecheck, and Knip
+        run: |
+          pnpm --filter web check
+          pnpm --filter web typecheck
+          pnpm --filter web knip
+
+      - name: Unit and Vitest Browser Mode tests
+        run: pnpm --filter web test
+
+      - name: Static SPA build
+        run: pnpm --filter web build
+
+  infra:
+    name: AWS CDK Infrastructure
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Format, lint, types, and Knip
+        run: |
+          pnpm --filter infra check
+          pnpm --filter infra knip
+
+      - name: CDK security boundary tests
+        run: pnpm --filter infra test
+
+      - name: CDK CloudFormation synth
+        run: pnpm --filter infra synth
