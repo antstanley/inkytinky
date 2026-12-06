@@ -416,6 +416,19 @@ fn boundary_values_for_batch_ttl_and_scope_limits() {
     assert!(VersionHint::parse("0123456789ABCDEF").is_err());
 }
 
+#[test]
+fn checked_in_index_scope_json_conforms_to_schema() {
+    let raw = fs::read_to_string(workspace_root().join("config/index-scope.json"))
+        .expect("read checked-in config/index-scope.json");
+    let scope: CorpusIndexScope = serde_json::from_str(&raw).expect("parse CorpusIndexScope");
+    scope.validate().expect("scope bounds valid");
+    assert!(
+        scope.exclude_paths.iter().any(|p| p.as_str() == "index.md"),
+        "monolithic index.md must always be excluded from browser shards"
+    );
+    assert_valid(&validator_for_def("CorpusIndexScope"), &scope);
+}
+
 proptest! {
     #[test]
     fn prop_valid_corpus_paths_roundtrip_and_convert_to_s3_keys(

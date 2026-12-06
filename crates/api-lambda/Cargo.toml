@@ -10,13 +10,30 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+local-dev = ["dep:async-trait", "dep:blake3", "dep:rand", "dep:rsa"]
+
+[[bin]]
+name = "api-lambda"
+path = "src/main.rs"
+
+[[bin]]
+name = "portal-dev"
+path = "src/bin/portal-dev.rs"
+required-features = ["local-dev"]
+
 [dependencies]
+async-trait = { workspace = true, optional = true }
+blake3 = { workspace = true, optional = true }
 http.workspace = true
 lambda_http.workspace = true
 percent-encoding.workspace = true
 portal-aws.workspace = true
 portal-core.workspace = true
 portal-types.workspace = true
+rand = { workspace = true, optional = true }
+rsa = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
