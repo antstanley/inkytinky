@@ -131,6 +131,17 @@ fn cloudfront_signer_signs_verifies_and_rejects_tampering() {
 
     // Negative: wrong Key-Pair-Id rejected.
     assert!(verify_signed_url(url_out.url.as_str(), pub_pem, "KOTHER", &now).is_err());
+
+    // Negative: empty or duplicate signature parameters return Err(Forbidden) without panicking.
+    for malformed in [
+        "https://d1234.cloudfront.net/corpus/README.md?Policy=&Signature=abc&Key-Pair-Id=K2KEYPAIR&Hash-Algorithm=SHA256",
+        "https://d1234.cloudfront.net/corpus/README.md?Policy=abc&Signature=&Key-Pair-Id=K2KEYPAIR&Hash-Algorithm=SHA256",
+        "https://d1234.cloudfront.net/corpus/README.md?Policy=abc&Policy=def&Signature=xyz&Key-Pair-Id=K2KEYPAIR&Hash-Algorithm=SHA256",
+        "https://d1234.cloudfront.net/corpus/README.md?v=0123456789abcdef&v=fedcba9876543210&Policy=abc&Signature=xyz&Key-Pair-Id=K2KEYPAIR&Hash-Algorithm=SHA256",
+    ] {
+        let res = verify_signed_url(malformed, pub_pem, "K2KEYPAIR", &now);
+        assert!(matches!(res, Err(CoreError::Forbidden { .. })));
+    }
 }
 
 #[test]
@@ -319,6 +330,21 @@ async fn indexer_full_and_incremental_lifecycle_with_status_cache() {
         status_svc.get_status().await,
         Err(CoreError::IndexNotReady { .. })
     ));
+
+    // Out-of-scope event before initial index exists emits noop with previous_manifest_etag = None.
+    let empty_noop = fx
+        .orchestrator
+        .run_sqs_batch(&[s3_event_record(
+            "evt-preseed-archival",
+            "Object Created",
+            "test-corpus-bucket",
+            "corpus/notes/web/sol/source-000.md",
+            "2026-12-05T11:59:59Z",
+        )])
+        .await
+        .expect("preseed out-of-scope noop");
+    assert!(empty_noop.previous_manifest_etag.is_none());
+    assert_eq!(empty_noop.events_skipped_out_of_scope, 1);
 
     let full_report = fx
         .orchestrator

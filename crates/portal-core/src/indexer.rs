@@ -316,8 +316,13 @@ where
 
         let mut index = match self.hydrate_prior_index(prior_obj, prior_manifest).await {
             Ok(idx) => idx,
+            Err(err @ (CoreError::RateLimited { .. } | CoreError::Upstream { .. })) => {
+                // Propagate transient AWS errors so SQS FIFO retries cleanly instead of
+                // amplifying S3 throttling into a full corpus scan.
+                return Err(err);
+            }
             Err(err) => {
-                warn!(error = %err, "failed hydrating prior generation; falling back to scoped full rebuild");
+                warn!(error = %err, "prior generation absent or incompatible; falling back to scoped full rebuild");
                 return self.execute_full_rebuild(scope, now).await;
             }
         };
@@ -462,12 +467,51 @@ where
         scope: &ScopeFilter,
         now: &Timestamp,
     ) -> Result<BuildOutput, CoreError> {
+        let inputs = self.fetch_scoped_documents(scope).await?;
+        let upserted = u64::try_from(inputs.len()).unwrap_or(u64::MAX);
+        let okf_ts = to_okf_timestamp(now)?;
+        let okf_bundle = OkfBundleKey::parse(scope.scope().bundle_key.as_str()).map_err(|e| {
+            CoreError::InvalidRequest {
+                message: e.to_string(),
+            }
+        })?;
+
+        let mut index = MemoryIndex::with_clock(okf_ts);
+        index
+            .register_bundle(BundleRegistration::with_defaults(okf_bundle.clone()))
+            .map_err(|err| CoreError::Internal {
+                message: format!("failed registering bundle in MemoryIndex: {err}"),
+            })?;
+        let report =
+            index
+                .replace_bundle(&okf_bundle, inputs)
+                .map_err(|err| CoreError::Internal {
+                    message: format!("okf-search replace_bundle failed: {err}"),
+                })?;
+
+        let bundle = export_portal_sharded(&index)?;
+        let generation_id = report.generation_id.as_str().to_owned();
+        assert_ne!(generation_id, "");
+        Ok(BuildOutput {
+            mode: RebuildMode::Full,
+            generation_id,
+            bundle,
+            documents_upserted: upserted,
+            documents_removed: 0,
+        })
+    }
+
+    async fn fetch_scoped_documents(
+        &self,
+        scope: &ScopeFilter,
+    ) -> Result<Vec<DocumentInput>, CoreError> {
         let mut enumerated = Vec::new();
         for prefix in &scope.scope().include_prefixes {
             let mut found = self.corpus.list_prefix(prefix).await?;
             enumerated.append(&mut found);
         }
         let admitted = scope.collect_admitted_paths(&enumerated)?;
+        let admitted_count = admitted.len();
 
         let docs_fetched = stream::iter(admitted)
             .map(|path| {
@@ -500,38 +544,8 @@ where
                 });
             }
         }
-
-        let upserted = u64::try_from(inputs.len()).unwrap_or(u64::MAX);
-        let okf_ts = to_okf_timestamp(now)?;
-        let okf_bundle = OkfBundleKey::parse(scope.scope().bundle_key.as_str()).map_err(|e| {
-            CoreError::InvalidRequest {
-                message: e.to_string(),
-            }
-        })?;
-
-        let mut index = MemoryIndex::with_clock(okf_ts);
-        index
-            .register_bundle(BundleRegistration::with_defaults(okf_bundle.clone()))
-            .map_err(|err| CoreError::Internal {
-                message: format!("failed registering bundle in MemoryIndex: {err}"),
-            })?;
-        let report =
-            index
-                .replace_bundle(&okf_bundle, inputs)
-                .map_err(|err| CoreError::Internal {
-                    message: format!("okf-search replace_bundle failed: {err}"),
-                })?;
-
-        let bundle = export_portal_sharded(&index)?;
-        let generation_id = report.generation_id.as_str().to_owned();
-        assert_ne!(generation_id, "");
-        Ok(BuildOutput {
-            mode: RebuildMode::Full,
-            generation_id,
-            bundle,
-            documents_upserted: upserted,
-            documents_removed: 0,
-        })
+        assert!(inputs.len() <= admitted_count);
+        Ok(inputs)
     }
 
     async fn publish_and_report(
@@ -687,25 +701,25 @@ where
     ) -> Result<RebuildReport, CoreError> {
         let public_key = S3ObjectKey::for_index_file("manifest.osnm")?;
         let current = self.storage.get_manifest(&public_key).await?;
-        let (etag, generation_id, doc_count) = match current {
+        let (previous_etag, new_etag, generation_id, doc_count) = match current {
             Some(obj) => {
                 let docs = serde_json::from_slice::<ShardManifest>(&obj.bytes)
                     .map_or(0, |m| m.counts.documents);
                 let gen_id = obj
                     .generation_id
                     .unwrap_or_else(|| "noop-unchanged".to_owned());
-                (obj.etag, gen_id, docs)
+                (Some(obj.etag.clone()), obj.etag, gen_id, docs)
             }
-            None => ("none".to_owned(), "noop-empty".to_owned(), 0),
+            None => (None, "none".to_owned(), "noop-empty".to_owned(), 0),
         };
         let now = self.clock.now_utc();
         assert!(events_skipped_out_of_scope <= events_received);
-        assert_ne!(etag, "");
+        assert_ne!(new_etag, "");
         Ok(RebuildReport {
             mode: RebuildMode::Incremental,
             generation_id,
-            previous_manifest_etag: Some(etag.clone()),
-            new_manifest_etag: etag,
+            previous_manifest_etag: previous_etag,
+            new_manifest_etag: new_etag,
             events_received,
             events_skipped_out_of_scope,
             documents_upserted: 0,

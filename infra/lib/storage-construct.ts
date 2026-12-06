@@ -50,6 +50,7 @@ export class StorageConstruct extends Construct {
           prefix: 'index/',
           tagFilters: { retired: 'true' },
           expiration: Duration.days(SHARD_RETIRED_EXPIRY_DAYS),
+          noncurrentVersionExpiration: Duration.days(SHARD_RETIRED_EXPIRY_DAYS),
         },
         {
           id: 'ExpireRetiredStateShards24h',
@@ -57,6 +58,7 @@ export class StorageConstruct extends Construct {
           prefix: 'index-state/',
           tagFilters: { retired: 'true' },
           expiration: Duration.days(SHARD_RETIRED_EXPIRY_DAYS),
+          noncurrentVersionExpiration: Duration.days(SHARD_RETIRED_EXPIRY_DAYS),
         },
       ],
     });

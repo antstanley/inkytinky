@@ -107,8 +107,16 @@ pub fn decode_eventbridge_record(
     if envelope.detail.object.key == "index-state/scope.json" {
         return Ok(DecodedS3Record::ScopeChanged { sequence_id });
     }
+    build_corpus_change_event(envelope.detail.object, &envelope.time, kind, sequence_id)
+}
 
-    let Some(relative_raw) = envelope.detail.object.key.strip_prefix("corpus/") else {
+fn build_corpus_change_event(
+    object: S3ObjectDetail,
+    raw_time: &str,
+    kind: CorpusChangeKind,
+    sequence_id: String,
+) -> Result<DecodedS3Record, CoreError> {
+    let Some(relative_raw) = object.key.strip_prefix("corpus/") else {
         return Ok(DecodedS3Record::Ignored {
             reason: "ignoring S3 key outside 'corpus/' prefix".to_owned(),
         });
@@ -120,12 +128,10 @@ pub fn decode_eventbridge_record(
         });
     };
 
-    let event_time = Timestamp::parse(&envelope.time)?;
-    let s3_key = S3ObjectKey::parse(envelope.detail.object.key)?;
+    let event_time = Timestamp::parse(raw_time)?;
+    let s3_key = S3ObjectKey::parse(object.key)?;
     let etag = if kind == CorpusChangeKind::Upsert {
-        envelope
-            .detail
-            .object
+        object
             .etag
             .map(|e| normalize_etag(&e))
             .filter(|e| !e.is_empty())
@@ -155,8 +161,8 @@ pub fn coalesce_events(events: Vec<CorpusChangeEvent>) -> Vec<CorpusChangeEvent>
         let key = event.relative_path.clone();
         match latest.get(&key) {
             Some(existing)
-                if (existing.event_time.clone(), existing.sequence_id.as_str())
-                    > (event.event_time.clone(), event.sequence_id.as_str()) => {}
+                if (&existing.event_time, existing.sequence_id.as_str())
+                    > (&event.event_time, event.sequence_id.as_str()) => {}
             _ => {
                 latest.insert(key, event);
             }

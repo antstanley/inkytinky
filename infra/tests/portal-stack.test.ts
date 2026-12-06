@@ -43,7 +43,8 @@ describe('PortalStack CDK topology and security boundaries', () => {
   it('provisions two private S3 buckets with BLOCK_ALL, SSE-S3, and 24h retired-shard lifecycle', () => {
     template.resourceCountIs('AWS::S3::Bucket', 2);
 
-    template.hasResourceProperties('AWS::S3::Bucket', {
+    // Prove EVERY S3 bucket (both WebAssetsBucket and CorpusDataBucket) enforces BLOCK_ALL & SSE-S3.
+    template.allResourcesProperties('AWS::S3::Bucket', {
       PublicAccessBlockConfiguration: {
         BlockPublicAcls: true,
         BlockPublicPolicy: true,
@@ -67,12 +68,14 @@ describe('PortalStack CDK topology and security boundaries', () => {
             Prefix: 'index/',
             Status: 'Enabled',
             ExpirationInDays: 1,
+            NoncurrentVersionExpiration: { NoncurrentDays: 1 },
             TagFilters: [{ Key: 'retired', Value: 'true' }],
           }),
           Match.objectLike({
             Prefix: 'index-state/',
             Status: 'Enabled',
             ExpirationInDays: 1,
+            NoncurrentVersionExpiration: { NoncurrentDays: 1 },
             TagFilters: [{ Key: 'retired', Value: 'true' }],
           }),
         ]),
@@ -101,7 +104,7 @@ describe('PortalStack CDK topology and security boundaries', () => {
             Match.objectLike({ EventType: 'viewer-request' }),
           ]),
         },
-        CacheBehaviors: Match.arrayWith([
+        CacheBehaviors: [
           Match.objectLike({
             PathPattern: '/api/*',
             ViewerProtocolPolicy: 'redirect-to-https',
@@ -121,7 +124,29 @@ describe('PortalStack CDK topology and security boundaries', () => {
               { Ref: Match.stringLikeRegexp('^CdnCorpusTrustedKeyGroup') },
             ]),
           }),
-        ]),
+        ],
+      },
+    });
+
+    // Verify /corpus/* caches solely on query param `v` and /index/*.osns disables re-compression.
+    template.hasResourceProperties('AWS::CloudFront::CachePolicy', {
+      CachePolicyConfig: {
+        Name: 'inkling-corpus-signed-dev',
+        ParametersInCacheKeyAndForwardedToOrigin: Match.objectLike({
+          QueryStringsConfig: {
+            QueryStringBehavior: 'whitelist',
+            QueryStrings: ['v'],
+          },
+        }),
+      },
+    });
+    template.hasResourceProperties('AWS::CloudFront::CachePolicy', {
+      CachePolicyConfig: {
+        Name: 'inkling-shard-immutable-dev',
+        ParametersInCacheKeyAndForwardedToOrigin: Match.objectLike({
+          EnableAcceptEncodingGzip: false,
+          EnableAcceptEncodingBrotli: false,
+        }),
       },
     });
   });
@@ -135,6 +160,9 @@ describe('PortalStack CDK topology and security boundaries', () => {
             Effect: 'Deny',
             Action: 's3:GetObject',
             Principal: { Service: 'cloudfront.amazonaws.com' },
+            Resource: {
+              'Fn::Join': ['', [Match.anyValue(), '/index-state/*']],
+            },
           }),
         ]),
       },

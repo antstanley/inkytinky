@@ -18,9 +18,14 @@ const NonEmptyStringSchema = v.pipe(
 const TimestampSchema = v.pipe(
   v.string(),
   v.regex(/^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/),
+  v.check((s) => !Number.isNaN(Date.parse(s)), 'invalid calendar timestamp'),
 );
 
-const AbsoluteUrlSchema = v.pipe(v.string(), v.regex(/^[a-z][a-z0-9+.-]*:\/\/\S+$/));
+const AbsoluteUrlSchema = v.pipe(
+  v.string(),
+  v.regex(/^[a-z][a-z0-9+.-]*:\/\/\S+$/),
+  v.check((s) => !containsControlChar(s), 'URL must not contain ASCII control characters'),
+);
 
 /** Returns `true` if `raw` contains percent-encoded '.', '/', '\\', or NUL smuggling sequences. */
 function containsEncodedTraversal(raw: string): boolean {
@@ -55,7 +60,8 @@ export const CorpusPathSchema = v.pipe(
       !s.includes('//') &&
       !containsControlChar(s) &&
       !containsEncodedTraversal(s) &&
-      s.split('/').every((seg) => seg.length > 0 && seg !== '.' && seg !== '..'),
+      s.split('/').every((seg) => seg.length > 0 && seg !== '.' && seg !== '..') &&
+      s.split('/').at(-1) !== '.md',
     'invalid normalized POSIX .md corpus path',
   ),
 );
@@ -118,7 +124,13 @@ export const IndexStatusResponseSchema = v.strictObject({
   manifest_etag: NonEmptyStringSchema,
   generation_id: NonEmptyStringSchema,
   published_at: TimestampSchema,
-  shard_count: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(256)),
+  shard_count: v.pipe(
+    v.number(),
+    v.integer(),
+    v.minValue(1),
+    v.maxValue(256),
+    v.check((n) => (n & (n - 1)) === 0, 'shard_count must be a power of two'),
+  ),
   meta_shards: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(256)),
   regions_shards: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(256)),
   document_count: v.pipe(v.number(), v.integer(), v.minValue(0)),

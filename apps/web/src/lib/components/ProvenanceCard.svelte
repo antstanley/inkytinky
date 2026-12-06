@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { DocumentFrontmatter } from '#lib/markdown/frontmatter.ts';
   import type { IntegrityVerification } from '#lib/markdown/integrity.ts';
-  import { encodeCorpusRoutePath } from '#lib/search/helpers.ts';
+  import { encodeCorpusRoutePath, isSafeHttpUrl } from '#lib/search/helpers.ts';
 
   interface Props {
     path: string;
@@ -74,9 +74,13 @@
       <div class="meta-row">
         <dt>Primary source</dt>
         <dd class="mono-wrap">
-          <a href={frontmatter.resource} target="_blank" rel="noopener noreferrer">
-            {frontmatter.resource}
-          </a>
+          {#if isSafeHttpUrl(frontmatter.resource)}
+            <a href={frontmatter.resource} target="_blank" rel="noopener noreferrer">
+              {frontmatter.resource}
+            </a>
+          {:else}
+            <span>{frontmatter.resource}</span>
+          {/if}
         </dd>
       </div>
     {/if}

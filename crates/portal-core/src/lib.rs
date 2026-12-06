@@ -130,6 +130,9 @@ pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         idx = idx.saturating_add(1);
     }
     let equal = diff == 0;
-    assert_eq!(equal, left == right);
+    // Assert loop completion and diff coherence without invoking short-circuiting `left == right`
+    // in production, which would reintroduce a byte-by-byte timing oracle on secret headers.
+    assert_eq!(idx, shared_len);
+    assert_eq!(equal, diff == 0);
     equal
 }

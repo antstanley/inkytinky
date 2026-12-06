@@ -10,7 +10,9 @@
 
   let docHref = $derived(`/doc/${encodeCorpusRoutePath(item.relative_path)}`);
   let relHref = $derived(`/relations/${encodeCorpusRoutePath(item.relative_path)}`);
-  let trustLabel = $derived(extractRecordLabel(item.trust, ['tier', 'status']));
+  let trustLabel = $derived(
+    extractRecordLabel(item.trust, ['declared_trust_tier', 'tier', 'status']),
+  );
   let lifecycleLabel = $derived(extractRecordLabel(item.lifecycle, ['status', 'stage']));
 
   let matchedHeadings = $derived.by(() => {

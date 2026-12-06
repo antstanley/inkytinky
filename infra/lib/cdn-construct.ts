@@ -4,6 +4,7 @@ import { Duration, Fn, Stack } from 'aws-cdk-lib';
 import type { HttpApi } from 'aws-cdk-lib/aws-apigatewayv2';
 import {
   AllowedMethods,
+  type BehaviorOptions,
   CachePolicy,
   CacheQueryStringBehavior,
   Distribution,
@@ -22,6 +23,7 @@ import {
   ViewerProtocolPolicy,
 } from 'aws-cdk-lib/aws-cloudfront';
 import { HttpOrigin, S3BucketOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
+import type { IOrigin } from 'aws-cdk-lib/aws-cloudfront';
 import { Effect, PolicyStatement, ServicePrincipal } from 'aws-cdk-lib/aws-iam';
 import type { Bucket, IBucket } from 'aws-cdk-lib/aws-s3';
 import { Construct } from 'constructs';
@@ -73,12 +75,6 @@ export class CdnConstruct extends Construct {
     });
 
     const securityHeadersPolicy = createSecurityHeadersPolicy(this, config.envName);
-    const manifestCachePolicy = createManifestCachePolicy(this, config.envName);
-    const shardCachePolicy = createShardCachePolicy(this, config.envName);
-    const corpusCachePolicy = createCorpusCachePolicy(this, config.envName);
-
-    // JSII-generated `Bucket.isWebsite: boolean | undefined` differs from `IBucket.isWebsite?: boolean`
-    // under `exactOptionalPropertyTypes: true`; bridge via a narrow typed helper.
     const webOrigin = S3BucketOrigin.withOriginAccessControl(asCdkBucketRef(webAssetsBucket));
     const corpusOrigin = S3BucketOrigin.withOriginAccessControl(asCdkBucketRef(corpusDataBucket));
     const apiDomain = Fn.select(2, Fn.split('/', httpApi.apiEndpoint));
@@ -107,60 +103,85 @@ export class CdnConstruct extends Construct {
           },
         ],
       },
-      additionalBehaviors: {
-        '/api/*': {
-          origin: apiOrigin,
-          viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-          allowedMethods: AllowedMethods.ALLOW_ALL,
-          cachePolicy: CachePolicy.CACHING_DISABLED,
-          originRequestPolicy: OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
-          responseHeadersPolicy: securityHeadersPolicy,
-        },
-        '/index/manifest.osnm': {
-          origin: corpusOrigin,
-          viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-          allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
-          cachePolicy: manifestCachePolicy,
-          responseHeadersPolicy: securityHeadersPolicy,
-        },
-        '/index/*.osns': {
-          origin: corpusOrigin,
-          viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-          allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
-          cachePolicy: shardCachePolicy,
-          responseHeadersPolicy: securityHeadersPolicy,
-        },
-        '/corpus/*': {
-          origin: corpusOrigin,
-          viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-          allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
-          cachePolicy: corpusCachePolicy,
-          trustedKeyGroups: [corpusKeyGroup],
-          responseHeadersPolicy: securityHeadersPolicy,
-        },
-      },
+      additionalBehaviors: buildAdditionalBehaviors(
+        this,
+        config.envName,
+        apiOrigin,
+        corpusOrigin,
+        corpusKeyGroup,
+        securityHeadersPolicy,
+      ),
     });
 
-    const stack = Stack.of(this);
-    this.distributionArn = stack.formatArn({
-      service: 'cloudfront',
-      region: '',
-      account: stack.account,
-      resource: 'distribution',
-      resourceName: this.distribution.distributionId,
-    });
-
-    // Paired defense-in-depth assertion (Spec 02): CloudFront OAC can NEVER read `index-state/*`.
-    corpusDataBucket.addToResourcePolicy(
-      new PolicyStatement({
-        sid: 'DenyCloudFrontAccessToIndexState',
-        effect: Effect.DENY,
-        principals: [new ServicePrincipal('cloudfront.amazonaws.com')],
-        actions: ['s3:GetObject'],
-        resources: [corpusDataBucket.arnForObjects('index-state/*')],
-      }),
-    );
+    this.distributionArn = formatDistributionArn(this, this.distribution.distributionId);
+    denyCloudFrontIndexState(corpusDataBucket);
   }
+}
+
+function formatDistributionArn(scope: Construct, distributionId: string): string {
+  const stack = Stack.of(scope);
+  return stack.formatArn({
+    service: 'cloudfront',
+    region: '',
+    account: stack.account,
+    resource: 'distribution',
+    resourceName: distributionId,
+  });
+}
+
+function denyCloudFrontIndexState(corpusDataBucket: Bucket): void {
+  // Paired defense-in-depth assertion (Spec 02): CloudFront OAC can NEVER read `index-state/*`.
+  corpusDataBucket.addToResourcePolicy(
+    new PolicyStatement({
+      sid: 'DenyCloudFrontAccessToIndexState',
+      effect: Effect.DENY,
+      principals: [new ServicePrincipal('cloudfront.amazonaws.com')],
+      actions: ['s3:GetObject'],
+      resources: [corpusDataBucket.arnForObjects('index-state/*')],
+    }),
+  );
+}
+
+function buildAdditionalBehaviors(
+  scope: Construct,
+  envName: string,
+  apiOrigin: IOrigin,
+  corpusOrigin: IOrigin,
+  corpusKeyGroup: KeyGroup,
+  securityHeadersPolicy: ResponseHeadersPolicy,
+): Record<string, BehaviorOptions> {
+  return {
+    '/api/*': {
+      origin: apiOrigin,
+      viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+      allowedMethods: AllowedMethods.ALLOW_ALL,
+      cachePolicy: CachePolicy.CACHING_DISABLED,
+      originRequestPolicy: OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+      responseHeadersPolicy: securityHeadersPolicy,
+    },
+    '/index/manifest.osnm': {
+      origin: corpusOrigin,
+      viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+      allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
+      cachePolicy: createManifestCachePolicy(scope, envName),
+      responseHeadersPolicy: securityHeadersPolicy,
+    },
+    '/index/*.osns': {
+      origin: corpusOrigin,
+      viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+      allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
+      cachePolicy: createShardCachePolicy(scope, envName),
+      responseHeadersPolicy: securityHeadersPolicy,
+    },
+    '/corpus/*': {
+      origin: corpusOrigin,
+      viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+      allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
+      cachePolicy: createCorpusCachePolicy(scope, envName),
+      trustedKeyGroups: [corpusKeyGroup],
+      responseHeadersPolicy: securityHeadersPolicy,
+    },
+  };
 }
 
 function asCdkBucketRef(bucket: Bucket): IBucket {
@@ -186,9 +207,15 @@ function createSecurityHeadersPolicy(scope: Construct, envName: string): Respons
         override: true,
       },
       contentSecurityPolicy: {
+        // SvelteKit 3 static fallback `index.html` embeds a strict `<meta>` CSP locking inline
+        // scripts exclusively to its build-time SHA-256 bootstrap hash; browsers enforce the
+        // intersection of HTTP header + `<meta>`, so keeping `'unsafe-inline'` here lets the
+        // hashed SvelteKit bootstrap boot without redeploying CloudFront on every SPA build
+        // while still blocking all arbitrary inline scripts via `<meta>` and enforcing
+        // `frame-ancestors 'none'` and `object-src 'none'` at the HTTP layer.
         contentSecurityPolicy: [
           "default-src 'self'",
-          "script-src 'self' 'wasm-unsafe-eval'",
+          "script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'",
           "worker-src 'self'",
           "connect-src 'self'",
           "img-src 'self' data:",

@@ -86,7 +86,7 @@ pub fn diff_shards(
         }
     }
 
-    let mut next_keys = BTreeSet::new();
+    let mut next_s3_keys = BTreeSet::new();
     let mut to_upload = Vec::new();
     let mut reused_count: u64 = 0;
 
@@ -95,7 +95,7 @@ pub fn diff_shards(
             desc.file.as_str().to_owned(),
             desc.blake3.as_str().to_owned(),
         );
-        next_keys.insert(pair.clone());
+        next_s3_keys.insert(shard_s3_key(desc)?);
         if prev_map.contains_key(&pair) {
             reused_count = reused_count.saturating_add(1);
         } else {
@@ -106,12 +106,9 @@ pub fn diff_shards(
     let mut retired_keys = Vec::new();
     if let Some(prev) = previous {
         for desc in &prev.shards {
-            let pair = (
-                desc.file.as_str().to_owned(),
-                desc.blake3.as_str().to_owned(),
-            );
-            if !next_keys.contains(&pair) {
-                retired_keys.push(shard_s3_key(desc)?);
+            let key = shard_s3_key(desc)?;
+            if !next_s3_keys.contains(&key) {
+                retired_keys.push(key);
             }
         }
     }
@@ -119,6 +116,7 @@ pub fn diff_shards(
     let uploaded_len = u64::try_from(to_upload.len()).unwrap_or(u64::MAX);
     let total_next = u64::try_from(next.shards.len()).unwrap_or(u64::MAX);
     assert_eq!(uploaded_len.saturating_add(reused_count), total_next);
+    assert!(retired_keys.iter().all(|k| !next_s3_keys.contains(k)));
 
     Ok(ShardDiff {
         to_upload,

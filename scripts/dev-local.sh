@@ -6,15 +6,15 @@ cd "$ROOT_DIR"
 
 PORT="${PORTAL_DEV_PORT:-8787}"
 PUBLIC_HOST="${PORTAL_PUBLIC_HOST:-localhost:5173}"
-INDEX_DIR="${INDEX_OUT_DIR:-$ROOT_DIR/.dev-local/index}"
+DEV_STATE_DIR="${DEV_STATE_DIR:-$ROOT_DIR/.dev-local}"
 
-if [[ ! -f "$INDEX_DIR/manifest.osnm" ]]; then
-  "$ROOT_DIR/scripts/dev-index.sh"
+if [[ ! -f "$DEV_STATE_DIR/index/manifest.osnm" ]]; then
+  DEV_STATE_DIR="$DEV_STATE_DIR" "$ROOT_DIR/scripts/dev-index.sh"
 fi
 
 echo "Starting local portal-dev API/index/signed-corpus server on 127.0.0.1:$PORT ..."
 cargo run --package api-lambda --features local-dev --bin portal-dev -- \
-  serve "$ROOT_DIR" "$INDEX_DIR" "$PORT" "$PUBLIC_HOST" &
+  serve "$ROOT_DIR" "$DEV_STATE_DIR" "$PORT" "$PUBLIC_HOST" &
 API_PID=$!
 
 cleanup() {

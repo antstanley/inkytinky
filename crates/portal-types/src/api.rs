@@ -102,6 +102,17 @@ impl IndexStatusResponse {
                 reason: "meta_shards and regions_shards must be within 1..=256",
             });
         }
+        if self.versions.okf_profile.trim().is_empty()
+            || self.versions.parser_extraction == 0
+            || self.versions.metadata_policy == 0
+            || self.versions.analyzer_chunker == 0
+            || self.versions.snapshot_format == 0
+            || self.versions.wire_schema == 0
+        {
+            return Err(TypeError::InvalidBounds {
+                reason: "versions must specify a non-empty okf_profile and versions >= 1",
+            });
+        }
         assert_eq!(self.manifest_url, PUBLIC_MANIFEST_URL);
         assert!(self.shard_count.is_power_of_two());
         Ok(())

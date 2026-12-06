@@ -119,20 +119,36 @@ function stripTags(html: string): string {
   return html.replace(/<[^>]*>/g, '').trim();
 }
 
-/**
- * Renders GFM Markdown + OKF `[^label]` footnotes into strictly DOMPurify-sanitized HTML,
- * wrapping tables in `<div class="table-wrap" tabindex="0">` and rewriting internal `.md` links.
- */
-export function renderMarkdownDocument(
-  bodyMarkdown: string,
-  currentPath: CorpusPath,
-): RenderedMarkdown {
-  invariant(typeof DOMPurify.sanitize === 'function', 'DOMPurify requires an active DOM');
-  invariant(currentPath.endsWith('.md'), 'currentPath must be a valid CorpusPath');
+const SAFE_HREF_RE = /^(?:(?:https?|mailto):|\/doc\/|#)/i;
+const SAFE_IMG_SRC_RE = /^https?:/i;
+let purifyHookRegistered = false;
 
-  const headings: TocHeading[] = [];
+function ensurePurifyLinkSecurityHook(): void {
+  if (purifyHookRegistered) {
+    return;
+  }
+  purifyHookRegistered = true;
+  DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+    if (node.tagName === 'A') {
+      const href = node.getAttribute('href');
+      if (href !== null && !SAFE_HREF_RE.test(href.trim())) {
+        node.removeAttribute('href');
+      }
+      if (node.getAttribute('target') === '_blank') {
+        node.setAttribute('rel', 'noopener noreferrer');
+      }
+    }
+    if (node.tagName === 'IMG') {
+      const src = node.getAttribute('src');
+      if (src !== null && !SAFE_IMG_SRC_RE.test(src.trim())) {
+        node.removeAttribute('src');
+      }
+    }
+  });
+}
+
+function createMarkdownParser(currentPath: CorpusPath, headings: TocHeading[]): Marked {
   const slugCounts = new Map<string, number>();
-
   const marked = new Marked({ gfm: true, breaks: false });
   marked.use(
     markedFootnote({
@@ -156,20 +172,23 @@ export function renderMarkdownDocument(
         return `<h${token.depth} id="${escapeHtmlAttr(id)}">${rendered}</h${token.depth}>\n`;
       },
       table(token: Tokens.Table): string {
-        let headerHtml = '';
-        for (const cell of token.header) {
-          const align = cell.align ? ` align="${cell.align}"` : '';
-          headerHtml += `<th${align}>${this.parser.parseInline(cell.tokens)}</th>`;
-        }
-        let bodyHtml = '';
-        for (const row of token.rows) {
-          bodyHtml += '<tr>';
-          for (const cell of row) {
+        const headerHtml = token.header
+          .map((cell) => {
             const align = cell.align ? ` align="${cell.align}"` : '';
-            bodyHtml += `<td${align}>${this.parser.parseInline(cell.tokens)}</td>`;
-          }
-          bodyHtml += '</tr>';
-        }
+            return `<th${align}>${this.parser.parseInline(cell.tokens)}</th>`;
+          })
+          .join('');
+        const bodyHtml = token.rows
+          .map((row) => {
+            const cells = row
+              .map((cell) => {
+                const align = cell.align ? ` align="${cell.align}"` : '';
+                return `<td${align}>${this.parser.parseInline(cell.tokens)}</td>`;
+              })
+              .join('');
+            return `<tr>${cells}</tr>`;
+          })
+          .join('');
         return `<div class="table-wrap" tabindex="0"><table><thead><tr>${headerHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></div>\n`;
       },
       link(token: Tokens.Link): string {
@@ -189,9 +208,12 @@ export function renderMarkdownDocument(
       },
     },
   });
+  return marked;
+}
 
-  const rawHtml = marked.parse(bodyMarkdown, { async: false });
-  const sanitized = DOMPurify.sanitize(rawHtml, {
+function sanitizeRenderedHtml(rawHtml: string): string {
+  ensurePurifyLinkSecurityHook();
+  return DOMPurify.sanitize(rawHtml, {
     FORBID_TAGS: [
       'script',
       'iframe',
@@ -217,8 +239,27 @@ export function renderMarkdownDocument(
       'data-footnote-ref',
       'data-footnote-backref',
     ],
+    // Allow http(s)/mailto, `/doc/` routes, and colon-free attributes (`target`, `rel`, `tabindex`);
+    // `afterSanitizeAttributes` additionally restricts `<a href>` to `SAFE_HREF_RE` and `<img src>` to `SAFE_IMG_SRC_RE`.
     ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/doc\/|[^:]*$)/i,
   });
+}
+
+/**
+ * Renders GFM Markdown + OKF `[^label]` footnotes into strictly DOMPurify-sanitized HTML,
+ * wrapping tables in `<div class="table-wrap" tabindex="0">` and rewriting internal `.md` links.
+ */
+export function renderMarkdownDocument(
+  bodyMarkdown: string,
+  currentPath: CorpusPath,
+): RenderedMarkdown {
+  invariant(typeof DOMPurify.sanitize === 'function', 'DOMPurify requires an active DOM');
+  invariant(currentPath.endsWith('.md'), 'currentPath must be a valid CorpusPath');
+
+  const headings: TocHeading[] = [];
+  const marked = createMarkdownParser(currentPath, headings);
+  const rawHtml = marked.parse(bodyMarkdown, { async: false });
+  const sanitized = sanitizeRenderedHtml(rawHtml);
 
   return { html: sanitized, headings };
 }

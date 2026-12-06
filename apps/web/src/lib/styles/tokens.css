@@ -43,6 +43,7 @@
   --surface-elevated: #192438;
   --surface-accent-subtle: rgba(114, 168, 208, 0.1);
   --surface-hover: #1b283d;
+  --surface-backdrop: rgba(9, 13, 20, 0.78);
 
   /* Ink & typography (all >= 4.5:1 WCAG 2.2 AA across every surface) */
   --ink-primary: #e9eff8;

@@ -59,42 +59,7 @@ export class IndexingConstruct extends Construct {
     const fifoTarget = new SqsQueue(this.corpusChangesQueue, {
       messageGroupId: CORPUS_INDEX_MESSAGE_GROUP_ID,
     });
-
-    // Rule 1: `corpus/**/*.md` Object Created and Object Deleted notifications.
-    new Rule(this, 'CorpusMarkdownChangesRule', {
-      description: 'Route S3 corpus/*.md changes into serialized SQS FIFO queue',
-      eventPattern: {
-        source: ['aws.s3'],
-        detailType: ['Object Created', 'Object Deleted'],
-        detail: {
-          bucket: {
-            name: [corpusDataBucket.bucketName],
-          },
-          object: {
-            key: Match.wildcard('corpus/*.md'),
-          },
-        },
-      },
-      targets: [fifoTarget],
-    });
-
-    // Rule 2: `index-state/scope.json` updates promoting indexer-lambda to scoped full rebuild.
-    new Rule(this, 'ScopeManifestChangesRule', {
-      description: 'Route index-state/scope.json changes into serialized SQS FIFO queue',
-      eventPattern: {
-        source: ['aws.s3'],
-        detailType: ['Object Created', 'Object Deleted'],
-        detail: {
-          bucket: {
-            name: [corpusDataBucket.bucketName],
-          },
-          object: {
-            key: ['index-state/scope.json'],
-          },
-        },
-      },
-      targets: [fifoTarget],
-    });
+    createS3EventRules(this, corpusDataBucket.bucketName, fifoTarget);
 
     indexerLambda.addEventSource(
       new SqsEventSource(this.corpusChangesQueue, {
@@ -103,4 +68,34 @@ export class IndexingConstruct extends Construct {
       }),
     );
   }
+}
+
+function createS3EventRules(scope: Construct, bucketName: string, fifoTarget: SqsQueue): void {
+  // Rule 1: `corpus/**/*.md` Object Created and Object Deleted notifications.
+  new Rule(scope, 'CorpusMarkdownChangesRule', {
+    description: 'Route S3 corpus/*.md changes into serialized SQS FIFO queue',
+    eventPattern: {
+      source: ['aws.s3'],
+      detailType: ['Object Created', 'Object Deleted'],
+      detail: {
+        bucket: { name: [bucketName] },
+        object: { key: Match.wildcard('corpus/*.md') },
+      },
+    },
+    targets: [fifoTarget],
+  });
+
+  // Rule 2: `index-state/scope.json` updates promoting indexer-lambda to scoped full rebuild.
+  new Rule(scope, 'ScopeManifestChangesRule', {
+    description: 'Route index-state/scope.json changes into serialized SQS FIFO queue',
+    eventPattern: {
+      source: ['aws.s3'],
+      detailType: ['Object Created', 'Object Deleted'],
+      detail: {
+        bucket: { name: [bucketName] },
+        object: { key: ['index-state/scope.json'] },
+      },
+    },
+    targets: [fifoTarget],
+  });
 }

@@ -85,10 +85,10 @@ impl CorpusPath {
     pub fn parse(raw: impl Into<String>) -> Result<Self, TypeError> {
         let s = raw.into();
         validate_relative_path_str(&s, CORPUS_PATH_BYTES_MAX)?;
-        // Spec 01 mandates a strictly lowercase `.md` extension.
-        if !s.as_bytes().ends_with(b".md") {
+        // Spec 01 mandates a strictly lowercase `.md` extension with a non-empty filename stem.
+        if !s.as_bytes().ends_with(b".md") || s.rsplit('/').next() == Some(".md") {
             return Err(TypeError::InvalidCorpusPath {
-                reason: "corpus path must end with lowercase '.md'",
+                reason: "corpus path must end with lowercase '.md' and have a non-empty filename stem",
             });
         }
         if contains_encoded_traversal(&s) {

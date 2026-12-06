@@ -241,7 +241,8 @@ fn build_custom_policy_json(resource_url: &str, expires_unix: i64) -> Result<Str
     Ok(json)
 }
 
-fn validate_distribution_host(host: &str) -> Result<(), CoreError> {
+/// Validates that `host` is a bare CloudFront distribution hostname without scheme, path, query, or control bytes.
+pub fn validate_distribution_host(host: &str) -> Result<(), CoreError> {
     if host.is_empty()
         || host.contains("://")
         || host.contains('/')
@@ -268,12 +269,36 @@ struct SignedQueryParams {
     hash_algorithm: String,
 }
 
+fn set_unique_nonempty_param(
+    slot: &mut Option<String>,
+    name: &'static str,
+    value: &str,
+) -> Result<(), CoreError> {
+    if value.is_empty() {
+        return Err(CoreError::Forbidden {
+            message: format!("empty {name} query parameter in signed URL"),
+        });
+    }
+    if slot.is_some() {
+        return Err(CoreError::Forbidden {
+            message: format!("duplicate {name} query parameter in signed URL"),
+        });
+    }
+    *slot = Some(value.to_owned());
+    Ok(())
+}
+
 fn split_signed_query(signed_url: &str) -> Result<(String, SignedQueryParams), CoreError> {
     let Some((base, query)) = signed_url.split_once('?') else {
         return Err(CoreError::Forbidden {
             message: "missing CloudFront signature query parameters".to_owned(),
         });
     };
+    if base.is_empty() {
+        return Err(CoreError::Forbidden {
+            message: "signed URL base path must be non-empty".to_owned(),
+        });
+    }
     let mut version_param: Option<String> = None;
     let mut policy: Option<String> = None;
     let mut signature: Option<String> = None;
@@ -287,11 +312,13 @@ fn split_signed_query(signed_url: &str) -> Result<(String, SignedQueryParams), C
             });
         };
         match k {
-            "v" => version_param = Some(v.to_owned()),
-            "Policy" => policy = Some(v.to_owned()),
-            "Signature" => signature = Some(v.to_owned()),
-            "Key-Pair-Id" => key_pair_id = Some(v.to_owned()),
-            "Hash-Algorithm" => hash_algorithm = Some(v.to_owned()),
+            "v" => set_unique_nonempty_param(&mut version_param, "v", v)?,
+            "Policy" => set_unique_nonempty_param(&mut policy, "Policy", v)?,
+            "Signature" => set_unique_nonempty_param(&mut signature, "Signature", v)?,
+            "Key-Pair-Id" => set_unique_nonempty_param(&mut key_pair_id, "Key-Pair-Id", v)?,
+            "Hash-Algorithm" => {
+                set_unique_nonempty_param(&mut hash_algorithm, "Hash-Algorithm", v)?;
+            }
             _ => {
                 return Err(CoreError::Forbidden {
                     message: "unexpected query parameter in signed URL".to_owned(),

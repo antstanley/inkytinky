@@ -15,6 +15,12 @@ export default defineConfig({
         precompress: false,
         strict: true,
       }),
+      csp: {
+        mode: 'hash',
+        directives: {
+          'script-src': ['self', 'wasm-unsafe-eval'],
+        },
+      },
     }),
   ],
   server: {

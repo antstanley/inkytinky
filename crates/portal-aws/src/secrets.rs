@@ -66,8 +66,17 @@ impl<T: Clock> CachedSecretsProvider<T> {
             .secret_id(arn)
             .send()
             .await
-            .map_err(|err| AwsError::Upstream {
-                message: format!("Secrets Manager GetSecretValue({label}) failed: {err}"),
+            .map_err(|err| {
+                let status = err.raw_response().map(|raw| raw.status().as_u16());
+                if matches!(status, Some(429 | 503)) {
+                    AwsError::Throttled {
+                        message: format!("Secrets Manager GetSecretValue({label}) throttled"),
+                    }
+                } else {
+                    AwsError::Upstream {
+                        message: format!("Secrets Manager GetSecretValue({label}) failed: {err}"),
+                    }
+                }
             })?;
         let secret = output
             .secret_string()

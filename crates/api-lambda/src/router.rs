@@ -96,11 +96,17 @@ where
 
     async fn verify_origin_header(&self, req: &Request) -> Result<(), CoreError> {
         let expected = self.keys.origin_verify_secret().await?;
-        let Some(raw_header) = req.headers().get(ORIGIN_VERIFY_HEADER) else {
+        let mut header_iter = req.headers().get_all(ORIGIN_VERIFY_HEADER).iter();
+        let Some(raw_header) = header_iter.next() else {
             return Err(CoreError::Forbidden {
                 message: "missing X-Origin-Verify header".to_owned(),
             });
         };
+        if header_iter.next().is_some() {
+            return Err(CoreError::Forbidden {
+                message: "multiple X-Origin-Verify headers are forbidden".to_owned(),
+            });
+        }
         let Ok(provided) = raw_header.to_str() else {
             return Err(CoreError::Forbidden {
                 message: "invalid X-Origin-Verify header encoding".to_owned(),
@@ -201,8 +207,22 @@ fn parse_presign_query(query: Option<&str>) -> Result<PresignRequest, CoreError>
         let key = decode_query_component(raw_k)?;
         let val = decode_query_component(raw_v)?;
         match key.as_str() {
-            "path" => path_raw = Some(val),
-            "v" => version_raw = Some(val),
+            "path" => {
+                if path_raw.is_some() {
+                    return Err(CoreError::InvalidRequest {
+                        message: "duplicate query parameter 'path'".to_owned(),
+                    });
+                }
+                path_raw = Some(val);
+            }
+            "v" => {
+                if version_raw.is_some() {
+                    return Err(CoreError::InvalidRequest {
+                        message: "duplicate query parameter 'v'".to_owned(),
+                    });
+                }
+                version_raw = Some(val);
+            }
             other => {
                 return Err(CoreError::InvalidRequest {
                     message: format!("unsupported query parameter '{other}'"),

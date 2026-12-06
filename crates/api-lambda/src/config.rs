@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use portal_core::CoreError;
+use portal_core::signer::validate_distribution_host;
 use portal_types::limits::{
     SIGNED_URL_TTL_SECONDS_DEFAULT, SIGNED_URL_TTL_SECONDS_MAX, SIGNED_URL_TTL_SECONDS_MIN,
 };
@@ -40,11 +41,7 @@ impl ApiConfig {
         let origin_verify_secret_arn = require_env(env, "ORIGIN_VERIFY_SECRET_ARN")?;
         let signed_url_ttl_seconds = parse_ttl(env.get("SIGNED_URL_TTL_SECONDS"))?;
 
-        if cloudfront_domain.contains("://") || cloudfront_domain.contains('/') {
-            return Err(CoreError::InvalidRequest {
-                message: "CLOUDFRONT_DOMAIN must be a hostname without scheme or path".to_owned(),
-            });
-        }
+        validate_distribution_host(&cloudfront_domain)?;
 
         assert!(
             (SIGNED_URL_TTL_SECONDS_MIN..=SIGNED_URL_TTL_SECONDS_MAX)

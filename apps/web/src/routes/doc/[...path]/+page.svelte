@@ -25,6 +25,7 @@
 
   $effect(() => {
     const targetPath = rawPath;
+    const stage = searchClient.stage;
     const hydrated = isIndexHydrated;
     const _tick = reloadTick;
     void _tick;
@@ -32,6 +33,13 @@
     if (targetPath.length === 0) {
       loaded = null;
       loadError = { code: 'invalid_path', message: 'No corpus document path specified.' };
+      return;
+    }
+
+    // Wait while the manifest & Stage-1 meta shards are actively hydrating so we avoid a
+    // redundant unverified presign before `source_hash` becomes available.
+    if (stage === 'loading_manifest') {
+      loading = true;
       return;
     }
 
@@ -48,6 +56,7 @@
           ? {
               lookupByPath: (corpusPath) =>
                 searchClient.lookup({ by: 'path', value: corpusPath, limit: 5 }),
+              searchMetadata: (req) => searchClient.search(req),
             }
           : {}),
       });
@@ -67,10 +76,10 @@
         const relRes = await searchClient.relations({
           seed_id: res.value.entityId,
           direction: 'both',
-          depth: 1,
+          depth: 2,
         });
         if (!controller.signal.aborted && relRes.ok) {
-          const edges = normalizeRelationEdges(relRes.value, res.value.entityId);
+          const edges = normalizeRelationEdges(relRes.value, res.value.entityId, res.value.path);
           incoming = edges.incoming;
           outgoing = edges.outgoing;
         }
@@ -126,6 +135,8 @@
         <p class="doc-path">{loaded.path}</p>
         {#if loaded.frontmatter?.title}
           <h1 class="doc-title">{loaded.frontmatter.title}</h1>
+        {:else if !loaded.headings.some((h) => h.level === 1)}
+          <h1 class="doc-title">{loaded.lookupItem?.title ?? loaded.path}</h1>
         {/if}
         {#if loaded.frontmatter?.description}
           <p class="doc-desc">{loaded.frontmatter.description}</p>

@@ -1,9 +1,9 @@
 //! Zero-AWS local development CLI and single-origin HTTP server for the Inkling Research Portal.
 //!
 //! Subcommands:
-//! - `build-scope [out_path]`: generates canonical Tier 3/4 `config/index-scope.json`.
-//! - `build-index [scope_path] [out_dir]`: builds `.dev-local/index/` via `RebuildOrchestrator`.
-//! - `serve [port] [public_host] [index_dir]`: serves `/api/v1/*`, `/index/*`, and RSA-verified `/corpus/*`.
+//! - `build-scope [repo_root] [out_path]`: generates canonical Tier 3/4 `config/index-scope.json`.
+//! - `build-index [repo_root] [scope_path] [state_root]`: builds `.dev-local/index/` via `RebuildOrchestrator`.
+//! - `serve [repo_root] [state_root] [port] [public_host]`: serves `/api/v1/*`, `/index/*`, and RSA-verified `/corpus/*`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -75,34 +75,46 @@ const FACET_TERMS: &[(&str, u32)] = &[
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     init_tracing();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let repo_root = std::env::current_dir()?;
+    let cwd = std::env::current_dir()?;
 
     match args.first().map(String::as_str) {
         Some("build-scope") => {
-            let out = args
-                .get(1)
-                .map_or_else(|| repo_root.join("config/index-scope.json"), PathBuf::from);
+            let (repo_root, out) = match (args.get(1), args.get(2)) {
+                (Some(root), Some(out_path)) => (PathBuf::from(root), PathBuf::from(out_path)),
+                (Some(out_path), None) => (cwd, PathBuf::from(out_path)),
+                _ => (cwd.clone(), cwd.join("config/index-scope.json")),
+            };
             run_build_scope(&repo_root, &out)?;
         }
         Some("build-index") => {
-            let scope = args
-                .get(1)
-                .map_or_else(|| repo_root.join("config/index-scope.json"), PathBuf::from);
-            let out_dir = args
-                .get(2)
-                .map_or_else(|| repo_root.join(".dev-local"), PathBuf::from);
-            run_build_index(&repo_root, &scope, &out_dir).await?;
+            let (repo_root, scope, state_root) = match (args.get(1), args.get(2), args.get(3)) {
+                (Some(root), Some(scope_path), Some(dir)) => (
+                    PathBuf::from(root),
+                    PathBuf::from(scope_path),
+                    PathBuf::from(dir),
+                ),
+                (Some(scope_path), Some(dir), None) => {
+                    (cwd, PathBuf::from(scope_path), PathBuf::from(dir))
+                }
+                _ => (
+                    cwd.clone(),
+                    cwd.join("config/index-scope.json"),
+                    cwd.join(".dev-local"),
+                ),
+            };
+            run_build_index(&repo_root, &scope, &state_root).await?;
         }
         Some("serve") => {
-            let port: u16 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(8787);
-            let public_host = args
+            let repo_root = args.get(1).map_or_else(|| cwd.clone(), PathBuf::from);
+            let state_root = args
                 .get(2)
+                .map_or_else(|| repo_root.join(".dev-local"), PathBuf::from);
+            let port: u16 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(8787);
+            let public_host = args
+                .get(4)
                 .cloned()
                 .unwrap_or_else(|| format!("127.0.0.1:{port}"));
-            let index_dir = args
-                .get(3)
-                .map_or_else(|| repo_root.join(".dev-local"), PathBuf::from);
-            run_serve(&repo_root, &index_dir, port, &public_host).await?;
+            run_serve(&repo_root, &state_root, port, &public_host).await?;
         }
         _ => {
             warn!("usage: portal-dev <build-scope | build-index | serve>");
@@ -124,42 +136,7 @@ fn run_build_scope(repo_root: &Path, out_path: &Path) -> Result<(), CoreError> {
         IncludePrefix::parse("notes/papers/")?,
         IncludePrefix::parse("notes/quantization/")?,
     ];
-    let mut selected = BTreeSet::new();
-    if repo_root.join("README.md").is_file() {
-        selected.insert(CorpusPath::parse("README.md")?);
-    }
-
-    // 1. Direct curated web notes (`notes/web/*.md`, excluding `notes/web/sol/*`).
-    collect_direct_md(repo_root, &repo_root.join("notes/web"), &mut selected)?;
-
-    // 2. Direct local `.md` link targets referenced from curated seed directories.
-    let mut curated_files = BTreeSet::new();
-    for prefix in &include_prefixes {
-        collect_direct_md(
-            repo_root,
-            &repo_root.join(prefix.as_str()),
-            &mut curated_files,
-        )?;
-    }
-    for path in &selected {
-        curated_files.insert(path.clone());
-    }
-    let seed_linked = extract_linked_corpus_paths(repo_root, &curated_files);
-    for linked in seed_linked {
-        if linked.as_str() != "index.md" && repo_root.join(linked.as_str()).is_file() {
-            selected.insert(linked);
-        }
-    }
-
-    // 3. Top KV-cache-relevant expanded paper reviews and deduplicated web/sol pages.
-    let expanded_ranked = rank_directory(repo_root, &repo_root.join("notes/expanded"), false)?;
-    for path in expanded_ranked.into_iter().take(TARGET_EXPANDED_MAX) {
-        selected.insert(path);
-    }
-    let sol_ranked = rank_directory(repo_root, &repo_root.join("notes/web/sol"), true)?;
-    for path in sol_ranked.into_iter().take(TARGET_SOL_MAX) {
-        selected.insert(path);
-    }
+    let selected = collect_scope_candidates(repo_root, &include_prefixes)?;
 
     // Strip any path already covered by `include_prefixes` or excluded (`index.md`).
     let include_paths: Vec<CorpusPath> = selected
@@ -184,18 +161,7 @@ fn run_build_scope(repo_root: &Path, out_path: &Path) -> Result<(), CoreError> {
                 .to_owned(),
     };
     scope.validate()?;
-
-    if let Some(parent) = out_path.parent() {
-        fs::create_dir_all(parent).map_err(|err| CoreError::Internal {
-            message: format!("failed creating config directory: {err}"),
-        })?;
-    }
-    let pretty = serde_json::to_string_pretty(&scope).map_err(|err| CoreError::Internal {
-        message: format!("failed serializing scope JSON: {err}"),
-    })?;
-    fs::write(out_path, format!("{pretty}\n")).map_err(|err| CoreError::Internal {
-        message: format!("failed writing {}: {err}", out_path.display()),
-    })?;
+    write_scope_json(out_path, &scope)?;
     info!(
         out = %out_path.display(),
         include_prefixes = scope.include_prefixes.len(),
@@ -204,6 +170,64 @@ fn run_build_scope(repo_root: &Path, out_path: &Path) -> Result<(), CoreError> {
         "generated canonical Tier 3/4 CorpusIndexScope"
     );
     Ok(())
+}
+
+fn collect_scope_candidates(
+    repo_root: &Path,
+    include_prefixes: &[IncludePrefix],
+) -> Result<BTreeSet<CorpusPath>, CoreError> {
+    let mut selected = BTreeSet::new();
+    if repo_root.join("README.md").is_file() {
+        selected.insert(CorpusPath::parse("README.md")?);
+    }
+
+    // 1. Direct curated web notes (`notes/web/*.md`, excluding `notes/web/sol/*`).
+    collect_direct_md(repo_root, &repo_root.join("notes/web"), &mut selected)?;
+
+    // 2. Direct local `.md` link targets inside the synced corpus (`README.md` or `notes/`).
+    let mut curated_files = BTreeSet::new();
+    for prefix in include_prefixes {
+        collect_direct_md(
+            repo_root,
+            &repo_root.join(prefix.as_str()),
+            &mut curated_files,
+        )?;
+    }
+    for path in &selected {
+        curated_files.insert(path.clone());
+    }
+    for linked in extract_linked_corpus_paths(repo_root, &curated_files) {
+        let raw = linked.as_str();
+        let in_synced_corpus = raw == "README.md" || raw.starts_with("notes/");
+        if in_synced_corpus && repo_root.join(raw).is_file() {
+            selected.insert(linked);
+        }
+    }
+
+    // 3. Top KV-cache-relevant expanded paper reviews and deduplicated web/sol pages.
+    let expanded_ranked = rank_directory(repo_root, &repo_root.join("notes/expanded"), false)?;
+    for path in expanded_ranked.into_iter().take(TARGET_EXPANDED_MAX) {
+        selected.insert(path);
+    }
+    let sol_ranked = rank_directory(repo_root, &repo_root.join("notes/web/sol"), true)?;
+    for path in sol_ranked.into_iter().take(TARGET_SOL_MAX) {
+        selected.insert(path);
+    }
+    Ok(selected)
+}
+
+fn write_scope_json(out_path: &Path, scope: &CorpusIndexScope) -> Result<(), CoreError> {
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent).map_err(|err| CoreError::Internal {
+            message: format!("failed creating config directory: {err}"),
+        })?;
+    }
+    let pretty = serde_json::to_string_pretty(scope).map_err(|err| CoreError::Internal {
+        message: format!("failed serializing scope JSON: {err}"),
+    })?;
+    fs::write(out_path, format!("{pretty}\n")).map_err(|err| CoreError::Internal {
+        message: format!("failed writing {}: {err}", out_path.display()),
+    })
 }
 
 fn collect_direct_md(
@@ -430,12 +454,7 @@ struct DevServerState {
     clock: Arc<SystemClock>,
 }
 
-async fn run_serve(
-    repo_root: &Path,
-    index_dir: &Path,
-    port: u16,
-    public_host: &str,
-) -> Result<(), CoreError> {
+fn generate_ephemeral_dev_rsa_pems() -> Result<(String, String), CoreError> {
     let mut rng = OsRng;
     let private_key = RsaPrivateKey::new(&mut rng, 2048).map_err(|err| CoreError::Internal {
         message: format!("failed generating ephemeral dev RSA key: {err}"),
@@ -452,7 +471,18 @@ async fn run_serve(
         .map_err(|err| CoreError::Internal {
             message: format!("encode dev spki failed: {err}"),
         })?;
+    assert!(priv_pem.contains("BEGIN PRIVATE KEY"));
+    assert!(pub_pem.contains("BEGIN PUBLIC KEY"));
+    Ok((priv_pem, pub_pem))
+}
 
+async fn run_serve(
+    repo_root: &Path,
+    index_dir: &Path,
+    port: u16,
+    public_host: &str,
+) -> Result<(), CoreError> {
+    let (priv_pem, pub_pem) = generate_ephemeral_dev_rsa_pems()?;
     let clock = Arc::new(SystemClock::new());
     let corpus = Arc::new(FsCorpusStore::new(repo_root.to_path_buf())?);
     let storage = Arc::new(FsIndexStorage::new(
@@ -508,19 +538,63 @@ async fn run_serve(
     }
 }
 
+async fn read_http_request(stream: &mut TcpStream) -> Result<Vec<u8>, CoreError> {
+    let mut raw = Vec::with_capacity(4_096);
+    let mut chunk = [0u8; 4_096];
+    let mut expected_total: Option<usize> = None;
+
+    while raw.len() < MAX_HTTP_REQ_BYTES {
+        let n = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|err| CoreError::Internal {
+                message: format!("socket read failed: {err}"),
+            })?;
+        if n == 0 {
+            break;
+        }
+        let take = n.min(MAX_HTTP_REQ_BYTES.saturating_sub(raw.len()));
+        raw.extend_from_slice(&chunk[..take]);
+
+        if expected_total.is_none()
+            && let Some(header_end) = find_header_end(&raw)
+        {
+            let head = std::str::from_utf8(&raw[..header_end]).unwrap_or("");
+            let content_len = parse_content_length(head);
+            expected_total = Some(
+                header_end
+                    .saturating_add(4)
+                    .saturating_add(content_len)
+                    .min(MAX_HTTP_REQ_BYTES),
+            );
+        }
+        if let Some(total) = expected_total
+            && raw.len() >= total
+        {
+            break;
+        }
+    }
+    assert!(raw.len() <= MAX_HTTP_REQ_BYTES);
+    Ok(raw)
+}
+
+fn parse_content_length(head: &str) -> usize {
+    for line in head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case("content-length")
+        {
+            return v.trim().parse().unwrap_or(0);
+        }
+    }
+    0
+}
+
 async fn handle_connection(mut stream: TcpStream, state: &DevServerState) -> Result<(), CoreError> {
-    let mut buf = vec![0u8; MAX_HTTP_REQ_BYTES];
-    let n = stream
-        .read(&mut buf)
-        .await
-        .map_err(|err| CoreError::Internal {
-            message: format!("socket read failed: {err}"),
-        })?;
-    if n == 0 {
+    let raw = read_http_request(&mut stream).await?;
+    if raw.is_empty() {
         return Ok(());
     }
-    let raw = &buf[..n];
-    let Some(header_end) = find_header_end(raw) else {
+    let Some(header_end) = find_header_end(&raw) else {
         write_http(&mut stream, 400, "text/plain", b"malformed HTTP request").await?;
         return Ok(());
     };

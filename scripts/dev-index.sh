@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 SCOPE_PATH="${SCOPE_PATH:-$ROOT_DIR/config/index-scope.json}"
-INDEX_OUT_DIR="${INDEX_OUT_DIR:-$ROOT_DIR/.dev-local/index}"
+DEV_STATE_DIR="${DEV_STATE_DIR:-$ROOT_DIR/.dev-local}"
 
 if [[ "${1:-}" == "--rebuild-scope" ]]; then
   echo "Rebuilding Tier 3/4 scope manifest -> $SCOPE_PATH"
@@ -18,6 +18,6 @@ if [[ ! -f "$SCOPE_PATH" ]]; then
   exit 1
 fi
 
-echo "Building local sharded okf-search index -> $INDEX_OUT_DIR"
+echo "Building local sharded okf-search index -> $DEV_STATE_DIR/index"
 cargo run --package api-lambda --features local-dev --bin portal-dev -- \
-  build-index "$ROOT_DIR" "$SCOPE_PATH" "$INDEX_OUT_DIR"
+  build-index "$ROOT_DIR" "$SCOPE_PATH" "$DEV_STATE_DIR"

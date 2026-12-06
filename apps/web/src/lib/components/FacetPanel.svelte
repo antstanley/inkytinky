@@ -331,7 +331,7 @@
     position: fixed;
     inset: 0;
     z-index: 200;
-    background-color: rgba(9, 13, 20, 0.78);
+    background-color: var(--surface-backdrop);
     display: flex;
     justify-content: flex-end;
   }

@@ -108,6 +108,17 @@ async fn origin_verify_rejects_missing_empty_truncated_and_wrong_headers() {
         assert_eq!(env.code, ErrorCode::Forbidden);
         assert_eq!(env.request_id.as_deref(), Some("req-sec-1"));
     }
+
+    // Multiple X-Origin-Verify headers must be rejected even if the first matches.
+    let dup_req = http::Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/health")
+        .header("X-Origin-Verify", TEST_ORIGIN_SECRET)
+        .header("X-Origin-Verify", "second-value")
+        .body(Body::Empty)
+        .expect("build duplicate header request");
+    let dup_resp = router.handle(&dup_req, "req-sec-dup").await;
+    assert_eq!(dup_resp.status().as_u16(), 403);
 }
 
 #[tokio::test]
@@ -196,6 +207,18 @@ async fn presign_get_and_post_enforce_bounds_and_verify_rsa_signatures() {
     assert_eq!(bad_resp.status().as_u16(), 400);
     let bad_env: ErrorEnvelope = serde_json::from_str(body_text(bad_resp.body())).unwrap();
     assert_eq!(bad_env.code, ErrorCode::InvalidPath);
+
+    // Duplicate query parameters must return 400 invalid_request.
+    let dup_path = make_request(
+        Method::GET,
+        "/api/v1/documents/presign?path=notes/article/inkling-ikv.md&path=README.md",
+        Some(TEST_ORIGIN_SECRET),
+        Body::Empty,
+    );
+    assert_eq!(
+        router.handle(&dup_path, "req-p2b").await.status().as_u16(),
+        400
+    );
 
     // Oversized POST body returns 413 payload_too_large.
     let big_body = "x".repeat(API_REQUEST_BODY_BYTES_MAX + 1);

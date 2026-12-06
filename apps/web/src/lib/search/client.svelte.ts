@@ -55,6 +55,7 @@ export class PortalSearchClient {
 
   private worker: Worker | null = null;
   private nextRequestId = 1;
+  private loadGeneration = 0;
   private readonly pending = new Map<number, PendingCall>();
   private started = false;
 
@@ -81,17 +82,21 @@ export class PortalSearchClient {
     manifestUrl: string = PUBLIC_MANIFEST_URL,
     reload = false,
   ): Promise<Result<StatusResult, AppError>> {
+    const gen = ++this.loadGeneration;
     this.workerError = null;
     const res = await this.call<StatusResult>(
       reload ? 'reload_index' : 'init_index',
       { manifest_url: manifestUrl, concurrency: SHARD_FETCH_CONCURRENCY_DEFAULT },
       INDEX_HYDRATION_TIMEOUT_MS_MAX,
     );
+    if (gen !== this.loadGeneration) {
+      return res;
+    }
     if (res.ok) {
       this.statusSnapshot = res.value;
       this.updateAvailable = false;
       const remote = await this.checkForUpdates();
-      if (remote.ok) {
+      if (gen === this.loadGeneration && remote.ok) {
         this.activeManifestEtag = remote.value.manifest_etag;
         this.updateAvailable = false;
       }
@@ -145,6 +150,7 @@ export class PortalSearchClient {
 
   /** Disposes the worker index and terminates the dedicated worker cleanly. */
   dispose(): void {
+    this.loadGeneration += 1;
     if (this.worker !== null) {
       const id = this.nextRequestId;
       this.nextRequestId += 1;
@@ -154,6 +160,11 @@ export class PortalSearchClient {
       this.worker = null;
     }
     this.started = false;
+    this.stage = 'idle';
+    this.loadedShards = 0;
+    this.totalShards = 0;
+    this.statusSnapshot = null;
+    this.updateAvailable = false;
     this.rejectAllPending({ code: 'internal_error', message: 'Search worker disposed' });
   }
 

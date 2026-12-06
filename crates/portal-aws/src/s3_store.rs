@@ -8,7 +8,7 @@ use aws_sdk_s3::types::{Tag, Tagging};
 use portal_core::CoreError;
 use portal_core::event_decode::normalize_etag;
 use portal_core::ports::{CorpusStore, IndexStorage, ManifestObject};
-use portal_types::limits::{CORPUS_DOCUMENT_BYTES_MAX, DEFAULT_BUNDLE_KEY};
+use portal_types::limits::{CORPUS_DOCUMENT_BYTES_MAX, DEFAULT_BUNDLE_KEY, INDEX_SCOPE_BYTES_MAX};
 use portal_types::{
     BundleKey, ContentHash, CorpusDocumentMeta, CorpusPath, IncludePrefix, S3ObjectKey, Timestamp,
 };
@@ -176,8 +176,16 @@ impl CorpusStore for S3CorpusStore {
                     break;
                 }
             } else {
+                continuation = None;
                 break;
             }
+        }
+        if continuation.is_some() {
+            return Err(CoreError::Internal {
+                message: format!(
+                    "S3 ListObjectsV2({s3_prefix}) exceeded LIST_OBJECTS_PAGES_MAX ({LIST_OBJECTS_PAGES_MAX}) without completing"
+                ),
+            });
         }
         paths.sort();
         paths.dedup();
@@ -230,6 +238,15 @@ impl IndexStorage for S3IndexStorage {
                     map_s3_error("GetObject(scope.json)", &err).into()
                 }
             })?;
+        let declared_len = u64::try_from(output.content_length().unwrap_or(0).max(0)).unwrap_or(0);
+        let scope_max = u64::try_from(INDEX_SCOPE_BYTES_MAX).unwrap_or(1_048_576);
+        if declared_len > scope_max {
+            return Err(CoreError::InvalidRequest {
+                message: format!(
+                    "index-state/scope.json content_length {declared_len} exceeds INDEX_SCOPE_BYTES_MAX ({INDEX_SCOPE_BYTES_MAX})"
+                ),
+            });
+        }
         let collected = output
             .body
             .collect()
@@ -238,7 +255,6 @@ impl IndexStorage for S3IndexStorage {
                 message: format!("failed reading index-state/scope.json body: {err}"),
             })?;
         let bytes = collected.into_bytes().to_vec();
-        assert_ne!(bytes.len(), 0);
         Ok(bytes)
     }
 
@@ -299,7 +315,15 @@ impl IndexStorage for S3IndexStorage {
             .key(key.as_str())
             .send()
             .await
-            .map_err(|err| CoreError::from(map_s3_error("GetObject(shard)", &err)))?;
+            .map_err(|err| {
+                if is_s3_not_found(&err) {
+                    CoreError::NotFound {
+                        path: key.as_str().to_owned(),
+                    }
+                } else {
+                    map_s3_error("GetObject(shard)", &err).into()
+                }
+            })?;
         let collected = output
             .body
             .collect()
@@ -308,7 +332,6 @@ impl IndexStorage for S3IndexStorage {
                 message: format!("failed reading shard body for {key}: {err}"),
             })?;
         let bytes = collected.into_bytes().to_vec();
-        assert_ne!(bytes.len(), 0);
         Ok(bytes)
     }
 

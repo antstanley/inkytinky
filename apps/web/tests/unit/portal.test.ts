@@ -18,6 +18,7 @@ import {
   WorkerRpcResponseSchema,
   ok,
 } from '#lib/schemas.ts';
+import { isSafeHttpUrl, normalizeRelationEdges } from '#lib/search/helpers.ts';
 
 function fakeLookupResult(path: string, indexedHash: string): LookupResult {
   return {
@@ -94,6 +95,7 @@ describe('CorpusPathSchema positive and negative bounds', () => {
     const invalid = [
       '',
       '.md',
+      'notes/.md',
       '/notes/a.md',
       'notes/../secret.md',
       'notes/%2e%2e/secret.md',
@@ -146,6 +148,37 @@ describe('Canonical wire schemas', () => {
         },
       }).success,
     ).toBe(true);
+
+    expect(
+      v.safeParse(IndexStatusResponseSchema, {
+        manifest_url: '/index/manifest.osnm',
+        manifest_etag: '"etag-1"',
+        generation_id: 'gen_1',
+        published_at: '2026-12-06T00:00:00Z',
+        shard_count: 3,
+        meta_shards: 3,
+        regions_shards: 3,
+        document_count: 1,
+        concept_count: 1,
+        versions: {
+          okf_profile: '0.2',
+          parser_extraction: 1,
+          metadata_policy: 1,
+          analyzer_chunker: 1,
+          snapshot_format: 1,
+          wire_schema: 1,
+        },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      v.safeParse(HealthResponseSchema, {
+        status: 'ok',
+        service: 'inkling-portal-api',
+        version: '0.1.0',
+        checked_at: '2026-99-99T00:00:00Z',
+      }).success,
+    ).toBe(false);
 
     const sampleSigned = {
       path: 'notes/article/inkling-ikv.md',
@@ -401,6 +434,149 @@ describe('DocumentLoader retrieval, 403 once-retry, mismatch withholding, and LR
       expect(res.ok).toBe(true);
     }
     expect(loader.cacheSize()).toBe(READER_DOC_CACHE_ENTRIES_MAX);
+  });
+
+  it('retrieves authoritative indexed_hash via searchMetadata fallback when lookup source_identities is empty', async () => {
+    const loader = new DocumentLoader();
+    const rawBytes = new TextEncoder().encode('# Verified via metadata search\n');
+    const digest = computeBlake3Hash(rawBytes);
+
+    const emptyIdentityLookup = fakeLookupResult('notes/article/inkling-ikv.md', digest);
+    const lookupWithoutIdentities: LookupResult = {
+      ...emptyIdentityLookup,
+      context: {
+        ...emptyIdentityLookup.context,
+        source_identities: {},
+      },
+    };
+
+    let metadataSearchCalls = 0;
+    const res = await loader.load('notes/article/inkling-ikv.md', {
+      lookupByPath: async () => ok(lookupWithoutIdentities),
+      searchMetadata: async () => {
+        metadataSearchCalls += 1;
+        return ok({
+          context: emptyIdentityLookup.context,
+          items: emptyIdentityLookup.items,
+          edges: [],
+          total_matches: { kind: 'exact', value: 1 },
+          truncations: [],
+        });
+      },
+      presign: async (p, versionHint) => {
+        expect(versionHint).toBe(digest.slice(7, 23));
+        return ok({
+          path: p,
+          url: `https://portal.example/corpus/${p}?v=${versionHint}`,
+          expires_at: '2026-12-06T00:05:00Z',
+          ttl_seconds: 300,
+          content_length: rawBytes.byteLength,
+          etag: '"e-meta"',
+        });
+      },
+      fetch: async () => new Response(rawBytes, { status: 200 }),
+      renderMarkdown: (b) => ({ html: `<p>${b}</p>`, headings: [] }),
+    });
+
+    expect(metadataSearchCalls).toBe(1);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.value.verification.status).toBe('verified');
+      expect(res.value.verification.expected_hash).toBe(digest);
+    }
+  });
+});
+
+describe('Relation edge normalization and URL safety guards', () => {
+  it('parses okf-search from_id/to_id/to_display edges across owned sections and filters hop-2 noise', () => {
+    const baseCtx = fakeLookupResult(
+      'notes/article/inkling-ikv.md',
+      'blake3:' + 'a'.repeat(64),
+    ).context;
+    const result = {
+      context: baseCtx,
+      seed_id: 'con_seed',
+      nodes: [
+        {
+          entity_id: 'con_seed',
+          entity_kind: 'concept' as const,
+          bundle_key: 'inkling',
+          relative_path: 'notes/article/inkling-ikv.md',
+          title: 'Seed Doc',
+          tags: [],
+          metadata_inherited: false,
+          connected: true,
+          excerpts: [],
+          omitted_regions: 0,
+        },
+        {
+          entity_id: 'sec_seed_1',
+          entity_kind: 'section' as const,
+          bundle_key: 'inkling',
+          relative_path: 'notes/article/inkling-ikv.md',
+          title: 'Seed Section',
+          tags: [],
+          metadata_inherited: true,
+          connected: true,
+          excerpts: [],
+          omitted_regions: 0,
+        },
+        {
+          entity_id: 'con_in',
+          entity_kind: 'concept' as const,
+          bundle_key: 'inkling',
+          relative_path: 'notes/github/erisinky.md',
+          title: 'erisinky',
+          tags: [],
+          metadata_inherited: false,
+          connected: true,
+          excerpts: [],
+          omitted_regions: 0,
+        },
+        {
+          entity_id: 'con_out',
+          entity_kind: 'concept' as const,
+          bundle_key: 'inkling',
+          relative_path: 'notes/papers/mooncake.md',
+          title: 'Mooncake',
+          tags: [],
+          metadata_inherited: false,
+          connected: true,
+          excerpts: [],
+          omitted_regions: 0,
+        },
+      ],
+      edges: [
+        { from_id: 'con_seed', to_id: 'sec_seed_1', kind: 'contains', target_state: 'resolved' },
+        { from_id: 'con_in', to_id: 'con_seed', kind: 'links_to', target_state: 'resolved' },
+        { from_id: 'sec_seed_1', to_id: 'con_out', kind: 'cites', target_state: 'resolved' },
+        {
+          from_id: 'con_seed',
+          kind: 'links_to',
+          target_state: 'external',
+          to_display: 'https://arxiv.org/abs/2510.12872',
+        },
+        // Unrelated hop-2 neighbor edge must be ignored.
+        { from_id: 'con_in', to_id: 'con_out', kind: 'links_to', target_state: 'resolved' },
+      ],
+      occurrences: [],
+      truncations: [],
+    };
+
+    const normalized = normalizeRelationEdges(result, 'con_seed', 'notes/article/inkling-ikv.md');
+    expect(normalized.incoming).toHaveLength(1);
+    expect(normalized.incoming[0]?.peerPath).toBe('notes/github/erisinky.md');
+    expect(normalized.outgoing).toHaveLength(2);
+    expect(normalized.outgoing.some((e) => e.peerPath === 'notes/papers/mooncake.md')).toBe(true);
+    expect(
+      normalized.outgoing.some((e) => e.externalUrl === 'https://arxiv.org/abs/2510.12872'),
+    ).toBe(true);
+
+    expect(isSafeHttpUrl('https://arxiv.org/abs/2510.12872')).toBe(true);
+    expect(isSafeHttpUrl('http://localhost:5173')).toBe(true);
+    expect(isSafeHttpUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeHttpUrl('data:text/html,<script>alert(1)</script>')).toBe(false);
+    expect(isSafeHttpUrl('//evil.example/phish')).toBe(false);
   });
 });
 

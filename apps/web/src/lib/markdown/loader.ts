@@ -8,7 +8,7 @@
  * - On BLAKE3 mismatch against an indexed `source_hash`, prose is strictly withheld.
  */
 
-import type { LookupResult, SearchItem } from 'okf-search-wasm';
+import type { LookupResult, SearchItem, SearchRequest, SearchResult } from 'okf-search-wasm';
 import * as v from 'valibot';
 import { type ApiRequestOptions, presignDocument } from '#lib/api/client.ts';
 import { invariant } from '#lib/assert.ts';
@@ -55,6 +55,11 @@ export interface LoadedDocument {
 /** Injectable dependencies enabling deterministic unit and browser testing. */
 interface DocumentLoaderDeps {
   readonly lookupByPath?: (path: CorpusPath) => Promise<Result<LookupResult, AppError>>;
+  /**
+   * Optional metadata-search hook used when `lookup()` returns empty `context.source_identities`
+   * (standard `okf-search` behavior) to retrieve the authoritative `blake3:<64-hex>` digest.
+   */
+  readonly searchMetadata?: (request: SearchRequest) => Promise<Result<SearchResult, AppError>>;
   readonly presign?: (
     path: CorpusPath,
     versionHint?: VersionHint,
@@ -65,9 +70,12 @@ interface DocumentLoaderDeps {
   readonly signal?: AbortSignal;
 }
 
-/** Extracts `blake3:<64-hex>` for `path` from a `LookupResult`'s `source_identities` or excerpts. */
-function extractIndexedHash(lookup: LookupResult, path: CorpusPath): ContentHash | null {
-  for (const record of Object.values(lookup.context.source_identities)) {
+/** Extracts `blake3:<64-hex>` for `path` from a result `context.source_identities` table. */
+function extractHashFromSourceIdentities(
+  sourceIdentities: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+  path: CorpusPath,
+): ContentHash | null {
+  for (const record of Object.values(sourceIdentities)) {
     const rel = record['relative_path'];
     const bundle = record['bundle_key'];
     const hash = record['indexed_hash'];
@@ -82,6 +90,15 @@ function extractIndexedHash(lookup: LookupResult, path: CorpusPath): ContentHash
       }
     }
   }
+  return null;
+}
+
+/** Extracts `blake3:<64-hex>` for `path` from a `LookupResult`'s `source_identities` or excerpts. */
+function extractIndexedHash(lookup: LookupResult, path: CorpusPath): ContentHash | null {
+  const fromIdentities = extractHashFromSourceIdentities(lookup.context.source_identities, path);
+  if (fromIdentities !== null) {
+    return fromIdentities;
+  }
   const excerptHash = lookup.items[0]?.excerpts[0]?.source_hash;
   if (typeof excerptHash === 'string') {
     const checked = v.safeParse(ContentHashSchema, excerptHash);
@@ -90,6 +107,13 @@ function extractIndexedHash(lookup: LookupResult, path: CorpusPath): ContentHash
     }
   }
   return null;
+}
+
+function buildMetadataHashQuery(path: CorpusPath, item: SearchItem): string {
+  const raw = `${item.title} ${path.replace(/\.md$/, '')}`;
+  const tokens = raw.split(/[^a-zA-Z0-9]+/).filter((token) => token.length >= 2);
+  const unique = [...new Set(tokens)].slice(0, 8);
+  return unique.length > 0 ? unique.join(' ') : 'notes';
 }
 
 /**
@@ -153,7 +177,11 @@ export class DocumentLoader {
     }
     const path = checkedPath.output;
 
-    const { lookupItem, indexedHash } = await resolveIndexMetadata(path, deps.lookupByPath);
+    const { lookupItem, indexedHash } = await resolveIndexMetadata(
+      path,
+      deps.lookupByPath,
+      deps.searchMetadata,
+    );
     const cacheKey = `${path}::${indexedHash ?? 'archival'}`;
     const cached = this.getCached(cacheKey);
     if (cached !== undefined) {
@@ -238,6 +266,7 @@ export class DocumentLoader {
 async function resolveIndexMetadata(
   path: CorpusPath,
   lookupByPath?: (path: CorpusPath) => Promise<Result<LookupResult, AppError>>,
+  searchMetadata?: (request: SearchRequest) => Promise<Result<SearchResult, AppError>>,
 ): Promise<{ lookupItem: SearchItem | null; indexedHash: ContentHash | null }> {
   if (lookupByPath === undefined) {
     return { lookupItem: null, indexedHash: null };
@@ -247,7 +276,19 @@ async function resolveIndexMetadata(
     return { lookupItem: null, indexedHash: null };
   }
   const item = lookupRes.value.items.find((entry) => entry.relative_path === path) ?? null;
-  const hash = extractIndexedHash(lookupRes.value, path);
+  let hash = extractIndexedHash(lookupRes.value, path);
+  if (hash === null && item !== null && searchMetadata !== undefined) {
+    const searchRes = await searchMetadata({
+      query: buildMetadataHashQuery(path, item),
+      intent: 'terms',
+      filters: { path_glob: path },
+      options: { ranking: 'metadata', term_match: 'any' },
+      limits: { limit: 5 },
+    });
+    if (searchRes.ok) {
+      hash = extractHashFromSourceIdentities(searchRes.value.context.source_identities, path);
+    }
+  }
   return { lookupItem: item, indexedHash: hash };
 }
 

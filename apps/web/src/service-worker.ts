@@ -45,28 +45,28 @@ sw.addEventListener('fetch', (event) => {
   }
 
   if (url.pathname === PUBLIC_MANIFEST_URL) {
-    event.respondWith(handleManifestNetworkFirst(request));
+    event.respondWith(handleManifestNetworkFirst(event, request));
     return;
   }
 
   if (url.pathname.startsWith('/index/') && url.pathname.endsWith('.osns')) {
-    event.respondWith(handleShardCacheFirst(request));
+    event.respondWith(handleShardCacheFirst(request, url.pathname));
   }
 });
 
-async function handleManifestNetworkFirst(request: Request): Promise<Response> {
+async function handleManifestNetworkFirst(event: FetchEvent, request: Request): Promise<Response> {
   const cache = await caches.open(SHARD_CACHE_NAME);
   try {
     const fresh = await fetch(request, { cache: 'no-cache' });
     if (fresh.ok) {
       const cloneForCache = fresh.clone();
       const cloneForSweep = fresh.clone();
-      await cache.put(request, cloneForCache);
-      void sweepRetiredShards(cache, cloneForSweep);
+      await cache.put(PUBLIC_MANIFEST_URL, cloneForCache);
+      event.waitUntil(sweepRetiredShards(cache, cloneForSweep));
     }
     return fresh;
   } catch {
-    const fallback = await cache.match(request);
+    const fallback = await cache.match(PUBLIC_MANIFEST_URL);
     if (fallback !== undefined) {
       return fallback;
     }
@@ -74,15 +74,15 @@ async function handleManifestNetworkFirst(request: Request): Promise<Response> {
   }
 }
 
-async function handleShardCacheFirst(request: Request): Promise<Response> {
+async function handleShardCacheFirst(request: Request, cacheKey: string): Promise<Response> {
   const cache = await caches.open(SHARD_CACHE_NAME);
-  const cached = await cache.match(request);
+  const cached = await cache.match(cacheKey);
   if (cached !== undefined) {
     return cached;
   }
   const fresh = await fetch(request);
   if (fresh.ok) {
-    await cache.put(request, fresh.clone());
+    await cache.put(cacheKey, fresh.clone());
   }
   return fresh;
 }

@@ -18,23 +18,26 @@ const SYNTH_PLACEHOLDER_PUBLIC_KEY_PEM = [
 
 const app = new App();
 
-const envName = (app.node.tryGetContext('envName') as string | undefined) ?? 'dev';
+const rawContext = (key: string): unknown => app.node.tryGetContext(key);
+
 const config = parsePortalStackConfig({
-  envName,
-  signingPublicKeyPem:
-    (app.node.tryGetContext('signingPublicKeyPem') as string | undefined) ??
-    SYNTH_PLACEHOLDER_PUBLIC_KEY_PEM,
+  envName: rawContext('envName') ?? 'dev',
+  signingPublicKeyPem: rawContext('signingPublicKeyPem') ?? SYNTH_PLACEHOLDER_PUBLIC_KEY_PEM,
   signingKeySecretArn:
-    (app.node.tryGetContext('signingKeySecretArn') as string | undefined) ??
+    rawContext('signingKeySecretArn') ??
     'arn:aws:secretsmanager:us-east-1:000000000000:secret:inkling-portal-signing-key-placeholder',
   originVerifySecretArn:
-    (app.node.tryGetContext('originVerifySecretArn') as string | undefined) ??
+    rawContext('originVerifySecretArn') ??
     'arn:aws:secretsmanager:us-east-1:000000000000:secret:inkling-portal-origin-verify-placeholder',
   originVerifyHeaderValue:
-    (app.node.tryGetContext('originVerifyHeaderValue') as string | undefined) ??
+    rawContext('originVerifyHeaderValue') ??
     '{{resolve:secretsmanager:inkling-portal-origin-verify-placeholder}}',
-  apiLambdaCodeDir: app.node.tryGetContext('apiLambdaCodeDir') as string | undefined,
-  indexerLambdaCodeDir: app.node.tryGetContext('indexerLambdaCodeDir') as string | undefined,
+  ...(rawContext('apiLambdaCodeDir') !== undefined
+    ? { apiLambdaCodeDir: rawContext('apiLambdaCodeDir') }
+    : {}),
+  ...(rawContext('indexerLambdaCodeDir') !== undefined
+    ? { indexerLambdaCodeDir: rawContext('indexerLambdaCodeDir') }
+    : {}),
 });
 
 new PortalStack(app, `InklingPortalStack-${config.envName}`, {

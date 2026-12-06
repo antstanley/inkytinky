@@ -106,6 +106,9 @@ async function handleLoadIndex(request: WorkerRpcRequest): Promise<void> {
       load_deps: false,
       signal: controller.signal,
       on_stage_ready: (stage: LoadStage, partial: OkfIndex) => {
+        if (loadAbort !== controller) {
+          return;
+        }
         activeIndex = partial;
         const shardState = partial.shardState();
         if (stage === 'meta') {
@@ -115,16 +118,28 @@ async function handleLoadIndex(request: WorkerRpcRequest): Promise<void> {
         }
       },
     });
+    if (loadAbort !== controller) {
+      index.dispose();
+      postFrame({
+        kind: 'error',
+        id: request.id,
+        error: { code: 'conflict', message: 'Index hydration superseded by a newer reload' },
+      });
+      return;
+    }
     activeIndex = index;
     const status = index.status();
     postFrame({ kind: 'ok', id: request.id, data: status });
   } catch (caught: unknown) {
-    broadcastStage('error');
+    const superseded = loadAbort !== controller;
+    if (!superseded) {
+      broadcastStage('error');
+    }
     postFrame({
       kind: 'error',
       id: request.id,
       error: {
-        code: mapErrorCode(caught),
+        code: superseded ? 'conflict' : mapErrorCode(caught),
         message: caught instanceof Error ? caught.message : String(caught),
       },
     });
@@ -139,6 +154,11 @@ function requireActiveIndex(): OkfIndex {
 }
 
 function handleQuery(request: WorkerRpcRequest): void {
+  if (request.op === 'dispose') {
+    disposeActiveIndex();
+    postFrame({ kind: 'ok', id: request.id, data: { disposed: true } });
+    return;
+  }
   try {
     const index = requireActiveIndex();
     let data: unknown;
@@ -157,10 +177,6 @@ function handleQuery(request: WorkerRpcRequest): void {
         break;
       case 'diagnostics':
         data = index.diagnostics(request.payload as unknown as DiagnosticsRequest);
-        break;
-      case 'dispose':
-        disposeActiveIndex();
-        data = { disposed: true };
         break;
       case 'init_index':
       case 'reload_index':

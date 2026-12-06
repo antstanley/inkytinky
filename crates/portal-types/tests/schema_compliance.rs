@@ -135,6 +135,8 @@ fn corpus_path_positive_and_negative_space_matrix() {
     // Mandatory negative-space cases from Spec 06.
     for invalid in [
         "",
+        ".md",
+        "notes/.md",
         "/notes/article/inkling-ikv.md",
         "../etc/passwd",
         "../secret.md",
@@ -425,6 +427,13 @@ fn checked_in_index_scope_json_conforms_to_schema() {
     assert!(
         scope.exclude_paths.iter().any(|p| p.as_str() == "index.md"),
         "monolithic index.md must always be excluded from browser shards"
+    );
+    assert!(
+        scope
+            .include_paths
+            .iter()
+            .all(|p| p.as_str() == "README.md" || p.as_str().starts_with("notes/")),
+        "scope include_paths must remain strictly within synced corpus (README.md or notes/)"
     );
     assert_valid(&validator_for_def("CorpusIndexScope"), &scope);
 }

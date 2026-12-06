@@ -68,8 +68,17 @@ impl<T: Clock + 'static> CacheInvalidator for CloudFrontInvalidator<T> {
             .invalidation_batch(batch)
             .send()
             .await
-            .map_err(|err| AwsError::Upstream {
-                message: format!("CloudFront CreateInvalidation failed: {err}"),
+            .map_err(|err| {
+                let status = err.raw_response().map(|raw| raw.status().as_u16());
+                if matches!(status, Some(429 | 503)) {
+                    AwsError::Throttled {
+                        message: "CloudFront CreateInvalidation throttled".to_owned(),
+                    }
+                } else {
+                    AwsError::Upstream {
+                        message: format!("CloudFront CreateInvalidation failed: {err}"),
+                    }
+                }
             })?;
         Ok(())
     }

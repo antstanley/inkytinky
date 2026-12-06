@@ -129,63 +129,26 @@
     return Object.keys(out).length > 0 ? out : undefined;
   }
 
-  async function executeQuery(activeQuery: string, activeFilters: SearchFilterState): Promise<void> {
-    const seq = ++requestSeq;
-    const trimmed = activeQuery.trim();
-    const okfFilters = buildQueryFilters(activeFilters);
+  const BROWSE_METADATA_QUERY =
+    'notes readme paper web expanded github quantization article kv cache';
 
-    if (searchClient.stage !== 'meta_ready' && searchClient.stage !== 'regions_ready') {
-      return;
-    }
-
-    searching = true;
-    searchError = null;
-
-    if (trimmed.length === 0) {
-      // Browse mode over hydrated meta shards using prefix lookup on corpus notes.
-      const res = await searchClient.lookup({
-        by: 'title_prefix',
-        value: ' ',
+  function buildSearchRequest(
+    trimmedQuery: string,
+    activeFilters: SearchFilterState,
+    okfFilters: QueryFilters | undefined,
+  ): SearchRequest {
+    if (trimmedQuery.length === 0) {
+      return {
+        query: BROWSE_METADATA_QUERY,
+        intent: 'terms',
+        granularity: activeFilters.granularity,
         ...(okfFilters !== undefined ? { filters: okfFilters } : {}),
-        limit: SEARCH_PAGE_RESULTS_DEFAULT,
-      });
-      if (seq !== requestSeq) {
-        return;
-      }
-      if (res.ok && res.value.items.length > 0) {
-        items = res.value.items;
-        totalMatches = res.value.total_matches;
-        truncations = res.value.truncations;
-      } else {
-        // Fallback ranked query when title_prefix ' ' returns empty so filtered collections display cleanly.
-        const fallback = await searchClient.search({
-          query: 'a OR e OR i OR o OR u',
-          intent: 'terms',
-          granularity: activeFilters.granularity,
-          ...(okfFilters !== undefined ? { filters: okfFilters } : {}),
-          options: { ranking: 'metadata', term_match: 'any' },
-          limits: { limit: SEARCH_PAGE_RESULTS_DEFAULT },
-        });
-        if (seq !== requestSeq) {
-          return;
-        }
-        if (fallback.ok) {
-          items = fallback.value.items;
-          totalMatches = fallback.value.total_matches;
-          truncations = fallback.value.truncations;
-        } else {
-          items = [];
-          totalMatches = null;
-          truncations = [];
-          searchError = fallback.error.message;
-        }
-      }
-      searching = false;
-      return;
+        options: { ranking: 'metadata', term_match: 'any' },
+        limits: { limit: SEARCH_PAGE_RESULTS_DEFAULT },
+      };
     }
-
-    const req: SearchRequest = {
-      query: trimmed,
+    return {
+      query: trimmedQuery,
       intent: 'auto',
       granularity: activeFilters.granularity,
       ...(okfFilters !== undefined ? { filters: okfFilters } : {}),
@@ -195,7 +158,18 @@
       },
       limits: { limit: SEARCH_PAGE_RESULTS_DEFAULT },
     };
+  }
 
+  async function executeQuery(activeQuery: string, activeFilters: SearchFilterState): Promise<void> {
+    if (searchClient.stage !== 'meta_ready' && searchClient.stage !== 'regions_ready') {
+      return;
+    }
+    const seq = ++requestSeq;
+    const okfFilters = buildQueryFilters(activeFilters);
+    const req = buildSearchRequest(activeQuery.trim(), activeFilters, okfFilters);
+
+    searching = true;
+    searchError = null;
     const res = await searchClient.search(req);
     if (seq !== requestSeq) {
       return;

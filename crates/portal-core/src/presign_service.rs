@@ -14,7 +14,7 @@ use portal_types::{
 
 use crate::CoreError;
 use crate::ports::{Clock, CorpusStore, SigningKeyProvider};
-use crate::signer::CloudFrontSigner;
+use crate::signer::{CloudFrontSigner, validate_distribution_host};
 
 /// Domain service verifying corpus document existence in S3 and minting CloudFront signed URLs.
 pub struct PresignService<C, K, T> {
@@ -47,11 +47,7 @@ where
                 ),
             });
         }
-        if host.is_empty() || host.contains("://") || host.contains('/') {
-            return Err(CoreError::InvalidRequest {
-                message: "CLOUDFRONT_DOMAIN must be a bare hostname".to_owned(),
-            });
-        }
+        validate_distribution_host(&host)?;
         assert!(ttl_seconds >= SIGNED_URL_TTL_SECONDS_MIN);
         assert!(ttl_seconds <= SIGNED_URL_TTL_SECONDS_MAX);
         Ok(Self {

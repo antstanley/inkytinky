@@ -2,7 +2,9 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import type { SearchItem } from 'okf-search-wasm';
+  import * as v from 'valibot';
   import { RELATIONS_PAGE_SIZE } from '#lib/limits.ts';
+  import { CorpusPathSchema } from '#lib/schemas.ts';
   import { searchClient } from '#lib/search/client.svelte.ts';
   import {
     encodeCorpusRoutePath,
@@ -57,7 +59,19 @@
   $effect(() => {
     const targetPath = corpusPath;
     const hydrated = isHydrated;
-    if (!hydrated || targetPath.length === 0) {
+    if (targetPath.length === 0) {
+      return;
+    }
+    const checkedPath = v.safeParse(CorpusPathSchema, targetPath);
+    if (!checkedPath.success) {
+      selectedItem = null;
+      incomingAll = [];
+      outgoingAll = [];
+      relationError = `Invalid corpus document path: '${targetPath}'.`;
+      loading = false;
+      return;
+    }
+    if (!hydrated) {
       return;
     }
 
@@ -94,7 +108,7 @@
       const relRes = await searchClient.relations({
         seed_id: item.entity_id,
         direction: 'both',
-        depth: 1,
+        depth: 2,
       });
       if (cancelled) {
         return;
@@ -106,7 +120,7 @@
         loading = false;
         return;
       }
-      const normalized = normalizeRelationEdges(relRes.value, item.entity_id);
+      const normalized = normalizeRelationEdges(relRes.value, item.entity_id, targetPath);
       incomingAll = normalized.incoming;
       outgoingAll = normalized.outgoing;
       loading = false;
@@ -135,7 +149,9 @@
 
   let filteredIncoming = $derived(incomingAll.filter(matchesFilters));
   let filteredOutgoing = $derived(outgoingAll.filter(matchesFilters));
-  let trustLabel = $derived(extractRecordLabel(selectedItem?.trust, ['tier', 'status']));
+  let trustLabel = $derived(
+    extractRecordLabel(selectedItem?.trust, ['declared_trust_tier', 'tier', 'status']),
+  );
 </script>
 
 <svelte:head>

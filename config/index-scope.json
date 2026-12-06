@@ -9,7 +9,6 @@
   ],
   "include_paths": [
     "README.md",
-    "crawl/README.md",
     "notes/expanded/W2023380813.md",
     "notes/expanded/W2085168338.md",
     "notes/expanded/W2119144962.md",
@@ -878,9 +877,7 @@
     "notes/web/vllm-production-stack.md",
     "notes/web/vllm.md",
     "notes/web/xformers.md",
-    "notes/web/yi-34b-200k.md",
-    "webcrawl/README.md",
-    "workers/README.md"
+    "notes/web/yi-34b-200k.md"
   ],
   "exclude_paths": [
     "index.md"
