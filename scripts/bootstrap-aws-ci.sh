@@ -15,7 +15,12 @@ AWS_REGION="${AWS_REGION:-us-east-1}"
 GITHUB_REPO="${GITHUB_REPO:-antstanley/inkling-research-graph}"
 
 ACCOUNT_ID="$(aws --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION" sts get-caller-identity --query Account --output text)"
+OIDC_SUB_PREFIX="$(gh api "repos/${GITHUB_REPO}/actions/oidc/customization/sub" --jq '.sub_claim_prefix // empty')"
+if [[ -z "$OIDC_SUB_PREFIX" ]]; then
+  OIDC_SUB_PREFIX="repo:${GITHUB_REPO}"
+fi
 echo "Bootstrapping Inkling Research Portal CI/CD in AWS account $ACCOUNT_ID ($AWS_REGION) for $GITHUB_REPO"
+echo "Using GitHub OIDC subject prefix: $OIDC_SUB_PREFIX"
 
 # 1. Ensure GitHub OIDC identity provider exists.
 OIDC_ARN="arn:aws:iam::${ACCOUNT_ID}:oidc-provider/token.actions.githubusercontent.com"
@@ -107,7 +112,7 @@ ensure_env() {
       "Condition": {
         "StringEquals": {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-          "token.actions.githubusercontent.com:sub": "repo:${GITHUB_REPO}:environment:${gh_env}"
+          "token.actions.githubusercontent.com:sub": "${OIDC_SUB_PREFIX}:environment:${gh_env}"
         }
       }
     }

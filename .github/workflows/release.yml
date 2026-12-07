@@ -27,17 +27,17 @@ jobs:
       published_packages: ${{ steps.changesets.outputs.published-packages }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4.4.0
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4.3.0
+        uses: pnpm/action-setup@v6.1.1
         with:
           version: 12
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4.4.0
+        uses: actions/setup-node@v6.5.0
         with:
           node-version: 22
           cache: pnpm
