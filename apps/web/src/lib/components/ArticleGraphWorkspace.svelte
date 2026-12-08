@@ -1,0 +1,594 @@
+<script lang="ts">
+  import { goto } from '$app/navigation';
+  import { page } from '$app/state';
+  import DependencyGraphSidebar from '#lib/components/DependencyGraphSidebar.svelte';
+  import ProvenanceCard from '#lib/components/ProvenanceCard.svelte';
+  import RelationRail from '#lib/components/RelationRail.svelte';
+  import {
+    type DependencyGraph,
+    type GraphDirection,
+    buildDependencyGraph,
+    clampGraphDepth,
+    parseGraphDirection,
+  } from '#lib/graph/dependents.ts';
+  import { GRAPH_DEPTH_DEFAULT } from '#lib/limits.ts';
+  import { documentLoader, type LoadedDocument } from '#lib/markdown/loader.ts';
+  import type { AppError } from '#lib/schemas.ts';
+  import { searchClient } from '#lib/search/client.svelte.ts';
+  import {
+    encodeCorpusRoutePath,
+    normalizeRelationEdges,
+    type NormalizedRelationEdge,
+  } from '#lib/search/helpers.ts';
+
+  interface Props {
+    corpusPath: string;
+    routePrefix: '/doc' | '/graph';
+  }
+
+  let { corpusPath, routePrefix }: Props = $props();
+
+  let depth = $state<number>(GRAPH_DEPTH_DEFAULT);
+  let direction = $state<GraphDirection>('dependents');
+  let loaded = $state<LoadedDocument | null>(null);
+  let loadError = $state<AppError | null>(null);
+  let loadingDoc = $state(false);
+  let incoming = $state<readonly NormalizedRelationEdge[]>([]);
+  let outgoing = $state<readonly NormalizedRelationEdge[]>([]);
+
+  let graph = $state<DependencyGraph | null>(null);
+  let loadingGraph = $state(false);
+  let graphError = $state<string | null>(null);
+  let reloadTick = $state(0);
+
+  let isIndexHydrated = $derived(
+    searchClient.stage === 'meta_ready' || searchClient.stage === 'regions_ready',
+  );
+
+  // Sync depth & direction controls from URL search params.
+  $effect(() => {
+    const rawDepth = page.url.searchParams.get('depth');
+    depth = rawDepth !== null ? clampGraphDepth(Number(rawDepth)) : GRAPH_DEPTH_DEFAULT;
+    direction = parseGraphDirection(page.url.searchParams.get('dir'));
+  });
+
+  function buildRouteUrl(targetPath: string, nextDepth: number, nextDir: GraphDirection): string {
+    const params = new URLSearchParams();
+    if (nextDepth !== GRAPH_DEPTH_DEFAULT) {
+      params.set('depth', String(nextDepth));
+    }
+    if (nextDir !== 'dependents') {
+      params.set('dir', nextDir);
+    }
+    const qs = params.toString();
+    const base = `${routePrefix}/${encodeCorpusRoutePath(targetPath)}`;
+    return qs.length > 0 ? `${base}?${qs}` : base;
+  }
+
+  function handleSelectArticle(nextPath: string): void {
+    void goto(buildRouteUrl(nextPath, depth, direction));
+  }
+
+  function handleDepthChange(nextDepth: number): void {
+    const clamped = clampGraphDepth(nextDepth);
+    depth = clamped;
+    if (corpusPath.length > 0) {
+      void goto(buildRouteUrl(corpusPath, clamped, direction), { replace: true, reset: false });
+    }
+  }
+
+  function handleDirectionChange(nextDirection: GraphDirection): void {
+    direction = nextDirection;
+    if (corpusPath.length > 0) {
+      void goto(buildRouteUrl(corpusPath, depth, nextDirection), { replace: true, reset: false });
+    }
+  }
+
+  // Load and BLAKE3-verify the active Markdown article for the right-hand 2/3 pane.
+  $effect(() => {
+    const targetPath = corpusPath;
+    const stage = searchClient.stage;
+    const hydrated = isIndexHydrated;
+    const _tick = reloadTick;
+    void _tick;
+
+    if (targetPath.length === 0) {
+      loaded = null;
+      loadError = { code: 'invalid_path', message: 'No corpus document path specified.' };
+      return;
+    }
+
+    if (stage === 'loading_manifest') {
+      loadingDoc = true;
+      return;
+    }
+
+    const controller = new AbortController();
+    loadingDoc = true;
+    loadError = null;
+    incoming = [];
+    outgoing = [];
+
+    void (async () => {
+      const res = await documentLoader.load(targetPath, {
+        signal: controller.signal,
+        ...(hydrated
+          ? {
+              lookupByPath: (path) => searchClient.lookup({ by: 'path', value: path, limit: 5 }),
+              searchMetadata: (req) => searchClient.search(req),
+            }
+          : {}),
+      });
+      if (controller.signal.aborted) {
+        return;
+      }
+      if (!res.ok) {
+        loaded = null;
+        loadError = res.error;
+        loadingDoc = false;
+        return;
+      }
+      loaded = res.value;
+      loadingDoc = false;
+
+      if (hydrated && res.value.entityId !== null) {
+        const relRes = await searchClient.relations({
+          seed_id: res.value.entityId,
+          direction: 'both',
+          depth: 2,
+        });
+        if (!controller.signal.aborted && relRes.ok) {
+          const edges = normalizeRelationEdges(relRes.value, res.value.entityId, res.value.path);
+          incoming = edges.incoming;
+          outgoing = edges.outgoing;
+        }
+      }
+    })();
+
+    return () => {
+      controller.abort();
+    };
+  });
+
+  // Traverse multi-hop dependents graph for the left-hand 1/3 sidebar.
+  $effect(() => {
+    const targetPath = corpusPath;
+    const activeDepth = depth;
+    const activeDirection = direction;
+    const hydrated = isIndexHydrated;
+    const _tick = reloadTick;
+    void _tick;
+
+    if (targetPath.length === 0 || !hydrated) {
+      return;
+    }
+
+    const controller = new AbortController();
+    loadingGraph = true;
+    graphError = null;
+
+    void (async () => {
+      const built = await buildDependencyGraph(
+        targetPath,
+        {
+          depth: activeDepth,
+          direction: activeDirection,
+          signal: controller.signal,
+        },
+        {
+          lookupByPath: (path) => searchClient.lookup({ by: 'path', value: path, limit: 5 }),
+          getRelations: (req) => searchClient.relations(req),
+        },
+      );
+      if (controller.signal.aborted) {
+        return;
+      }
+      loadingGraph = false;
+      if (built === null) {
+        graph = null;
+        graphError = `Document '${targetPath}' is outside the indexed citation graph.`;
+        return;
+      }
+      graph = built;
+    })();
+
+    return () => {
+      controller.abort();
+    };
+  });
+
+  async function handleReloadIndex(): Promise<void> {
+    documentLoader.clearCache();
+    await searchClient.initIndex(undefined, true);
+    reloadTick += 1;
+  }
+
+  let displayTitle = $derived(
+    loaded?.frontmatter?.title ?? loaded?.lookupItem?.title ?? corpusPath,
+  );
+  let shortHash = $derived(loaded !== null ? loaded.verification.computed_hash.slice(0, 19) : '');
+</script>
+
+<svelte:head>
+  <title>
+    {routePrefix === '/graph' ? `Graph: ${displayTitle} · inkytinky` : `${displayTitle} · inkytinky`}
+  </title>
+</svelte:head>
+
+<div class="split-workspace">
+  <div class="sidebar-col">
+    <DependencyGraphSidebar
+      rootPath={corpusPath}
+      {graph}
+      {depth}
+      {direction}
+      loading={loadingGraph}
+      hydrated={isIndexHydrated}
+      errorMessage={graphError}
+      onSelectArticle={handleSelectArticle}
+      onDepthChange={handleDepthChange}
+      onDirectionChange={handleDirectionChange}
+    />
+  </div>
+
+  <div class="article-col">
+    {#if loadingDoc && loaded === null}
+      <div class="state-card" role="status" aria-live="polite">
+        <p>Fetching signed Markdown document and verifying BLAKE3 digest…</p>
+      </div>
+    {:else if loadError !== null}
+      <section class="state-card state-error" role="alert">
+        <h1>
+          {#if loadError.code === 'not_found'}
+            Document not found in corpus
+          {:else if loadError.code === 'invalid_path'}
+            Invalid corpus document path
+          {:else}
+            Unable to load document
+          {/if}
+        </h1>
+        <p class="error-path">{corpusPath}</p>
+        <p>{loadError.message}</p>
+        <div class="error-actions">
+          <a class="action-btn" href="/search">Return to search</a>
+          <button type="button" class="action-btn" onclick={() => (reloadTick += 1)}>Retry</button>
+        </div>
+      </section>
+    {:else if loaded !== null}
+      <article class="reading-article">
+        <header class="doc-header">
+          <div class="doc-eyebrow-row">
+            <p class="doc-path">{loaded.path}</p>
+            <span
+              class="verify-chip"
+              class:is-verified={loaded.verification.status === 'verified'}
+              class:is-warn={loaded.verification.status === 'archival_unindexed'}
+              class:is-danger={loaded.verification.status === 'mismatch'}
+            >
+              {#if loaded.verification.status === 'verified'}
+                ✓ Verified · {shortHash}…
+              {:else if loaded.verification.status === 'archival_unindexed'}
+                ▲ Archival
+              {:else}
+                ✕ Digest mismatch
+              {/if}
+            </span>
+          </div>
+
+          {#if loaded.frontmatter?.title}
+            <h1 class="doc-title">{loaded.frontmatter.title}</h1>
+          {:else if !loaded.headings.some((h) => h.level === 1)}
+            <h1 class="doc-title">{loaded.lookupItem?.title ?? loaded.path}</h1>
+          {/if}
+
+          {#if loaded.frontmatter?.description}
+            <p class="doc-desc">{loaded.frontmatter.description}</p>
+          {/if}
+
+          <div class="doc-tools-strip">
+            <details class="meta-disclosure">
+              <summary>Provenance &amp; metadata</summary>
+              <div class="disclosure-panel">
+                <ProvenanceCard
+                  path={loaded.path}
+                  frontmatter={loaded.frontmatter}
+                  verification={loaded.verification}
+                  contentLength={loaded.contentLength}
+                  etag={loaded.etag}
+                  onReloadIndex={handleReloadIndex}
+                />
+              </div>
+            </details>
+
+            {#if loaded.headings.length > 0}
+              <details class="meta-disclosure">
+                <summary>Contents ({loaded.headings.length})</summary>
+                <nav class="disclosure-panel toc-panel" aria-label="On this page">
+                  <ul class="toc-list">
+                    {#each loaded.headings as heading (heading.id)}
+                      <li class="toc-level-{heading.level}">
+                        <a href="#{heading.id}">{heading.text}</a>
+                      </li>
+                    {/each}
+                  </ul>
+                </nav>
+              </details>
+            {/if}
+
+            <details class="meta-disclosure">
+              <summary>Relations ({incoming.length} in · {outgoing.length} out)</summary>
+              <div class="disclosure-panel">
+                <RelationRail currentPath={loaded.path} {incoming} {outgoing} />
+              </div>
+            </details>
+
+            <a class="strip-link" href="/relations/{encodeCorpusRoutePath(loaded.path)}">
+              3-pane relations →
+            </a>
+          </div>
+        </header>
+
+        {#if loaded.verification.status === 'mismatch' || loaded.html === null}
+          <section class="withheld-card" role="alert">
+            <h2>✕ Digest mismatch · prose withheld</h2>
+            <p>
+              The downloaded Markdown file did not match the BLAKE3 digest recorded in your active
+              browser search index. Prose is withheld to prevent displaying unverified or stale
+              content.
+            </p>
+            <p class="hash-compare">
+              Expected: {loaded.verification.expected_hash ?? 'invalid'}<br />
+              Computed: {loaded.verification.computed_hash}
+            </p>
+            <button type="button" class="action-btn" onclick={handleReloadIndex}>
+              Reload index and retry
+            </button>
+          </section>
+        {:else}
+          <!-- Sanitized strictly by DOMPurify inside #lib/markdown/render.ts -->
+          <div class="prose">
+            {@html loaded.html}
+          </div>
+        {/if}
+      </article>
+    {/if}
+  </div>
+</div>
+
+<style>
+  /* Canonical 1/3 left graph sidebar, 2/3 right article reader split */
+  .split-workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    gap: 24px;
+    align-items: start;
+  }
+
+  .sidebar-col,
+  .article-col {
+    min-width: 0;
+  }
+
+  .reading-article {
+    background-color: var(--surface-banner);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 24px 28px;
+    min-width: 0;
+  }
+
+  .doc-header {
+    padding-bottom: 16px;
+    margin-bottom: 22px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .doc-eyebrow-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+  }
+
+  .doc-path {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: var(--accent-primary);
+    overflow-wrap: anywhere;
+    font-variant-ligatures: none;
+  }
+
+  .verify-chip {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    padding: 2px 8px;
+    background-color: var(--surface-panel);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    white-space: nowrap;
+  }
+
+  .verify-chip.is-verified {
+    color: var(--status-verified);
+  }
+
+  .verify-chip.is-warn {
+    color: var(--status-warning);
+  }
+
+  .verify-chip.is-danger {
+    color: var(--status-danger);
+  }
+
+  .doc-title {
+    margin: 0;
+    font-size: clamp(1.45rem, 2.3vw, 2.05rem);
+    font-weight: 700;
+    line-height: 1.18;
+    letter-spacing: -0.022em;
+  }
+
+  .doc-desc {
+    margin: 0;
+    font-size: 0.98rem;
+    color: var(--ink-secondary);
+  }
+
+  .doc-tools-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px 10px;
+    padding-top: 4px;
+  }
+
+  .meta-disclosure {
+    flex: 0 1 auto;
+    max-width: 100%;
+  }
+
+  .meta-disclosure summary {
+    list-style: none;
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    padding: 4px 10px;
+    background-color: var(--surface-panel);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--ink-secondary);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .meta-disclosure summary:hover,
+  .meta-disclosure[open] summary {
+    border-color: var(--border-strong);
+    color: var(--ink-primary);
+    background-color: var(--surface-elevated);
+  }
+
+  .disclosure-panel {
+    margin-top: 8px;
+    width: min(520px, 100%);
+  }
+
+  .toc-panel {
+    background-color: var(--surface-panel);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 12px 14px;
+  }
+
+  .toc-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .toc-list a {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    line-height: 1.4;
+    color: var(--ink-secondary);
+    text-decoration: none;
+  }
+
+  .toc-list a:hover {
+    color: var(--accent-bright);
+    text-decoration: underline;
+  }
+
+  .toc-level-3 {
+    padding-left: 12px;
+  }
+
+  .toc-level-4 {
+    padding-left: 22px;
+  }
+
+  .strip-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    padding: 4px 10px;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--link-default);
+    text-decoration: none;
+  }
+
+  .strip-link:hover {
+    color: var(--accent-bright);
+    text-decoration: underline;
+  }
+
+  .state-card,
+  .withheld-card {
+    padding: 20px 24px;
+    background-color: var(--surface-panel);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+  }
+
+  .state-error,
+  .withheld-card {
+    border-left: 3px solid var(--status-danger);
+  }
+
+  .error-path,
+  .hash-compare {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: var(--ink-muted);
+    overflow-wrap: anywhere;
+  }
+
+  .error-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 14px;
+  }
+
+  .action-btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    padding: 6px 14px;
+    background-color: var(--surface-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    color: var(--ink-primary);
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .action-btn:hover {
+    background-color: var(--surface-hover);
+  }
+
+  @media (max-width: 959px) {
+    .split-workspace {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 18px;
+    }
+
+    .reading-article {
+      padding: 18px 16px;
+    }
+  }
+</style>

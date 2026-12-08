@@ -35,8 +35,8 @@ function handler(event) {
     return request;
   }
 
-  // Deep document and relation SPA routes contain `.md` segments and must resolve to index.html.
-  if (uri.startsWith('/doc/') || uri.startsWith('/relations/')) {
+  // Deep document, graph, and relation SPA routes contain `.md` segments and must resolve to index.html.
+  if (uri.startsWith('/doc/') || uri.startsWith('/graph/') || uri.startsWith('/relations/')) {
     request.uri = '/index.html';
     return request;
   }

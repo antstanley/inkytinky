@@ -3,8 +3,10 @@ import axe from 'axe-core';
 import { mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { page } from 'vite-plus/test/browser';
+import DependencyGraphSidebar from '#lib/components/DependencyGraphSidebar.svelte';
 import InklingBanner from '#lib/components/InklingBanner.svelte';
 import ProvenanceCard from '#lib/components/ProvenanceCard.svelte';
+import type { DependencyGraph, GraphDirection } from '#lib/graph/dependents.ts';
 import { renderMarkdownDocument } from '#lib/markdown/render.ts';
 import { PortalSearchClient } from '#lib/search/client.svelte.ts';
 import { normalizeRelationEdges } from '#lib/search/helpers.ts';
@@ -180,6 +182,141 @@ describe('Approved L2a Sharp Dense ASCII hero banner visual, font, responsive & 
     for (const width of [320, 768, 1360]) {
       await page.viewport(width, 900);
       // Allow browser layout reflow to settle.
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      expect(
+        document.documentElement.scrollWidth,
+        `expected zero horizontal overflow at ${width}px`,
+      ).toBeLessThanOrEqual(window.innerWidth);
+    }
+
+    await page.viewport(1360, 900);
+    const axeResults = await axe.run(document.body, {
+      runOnly: {
+        type: 'tag',
+        values: ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'],
+      },
+    });
+    expect(
+      axeResults.violations,
+      `axe-core WCAG 2.2 AA violations: ${JSON.stringify(axeResults.violations, null, 2)}`,
+    ).toEqual([]);
+  });
+});
+
+describe('Interactive Dependents Graph sidebar visualization, interactions & WCAG 2.2 AA guards', () => {
+  it('renders interactive SVG graph nodes, dispatches clicks and depth/direction changes, has zero overflow, and passes axe-core', async () => {
+    document.documentElement.dataset['theme'] = 'dark';
+    const main = document.createElement('main');
+    main.innerHTML = '<h1>Test Host</h1>';
+    const host = document.createElement('div');
+    main.appendChild(host);
+    document.body.appendChild(main);
+
+    const sampleGraph: DependencyGraph = {
+      rootPath: 'notes/article/inkling-ikv.md',
+      direction: 'dependents',
+      maxDepth: 2,
+      maxObservedDepth: 2,
+      rootIncomingCount: 1,
+      rootOutgoingCount: 1,
+      truncated: false,
+      nodes: [
+        {
+          path: 'notes/article/inkling-ikv.md',
+          entityId: 'con_root',
+          title: 'Pre-processed KV Cartridges',
+          collection: 'article',
+          depth: 0,
+          inDegree: 1,
+          outDegree: 0,
+        },
+        {
+          path: 'notes/github/erisinky.md',
+          entityId: 'con_d1',
+          title: 'erisinky Engine',
+          collection: 'github',
+          depth: 1,
+          inDegree: 1,
+          outDegree: 1,
+        },
+        {
+          path: 'notes/papers/mooncake.md',
+          entityId: 'con_d2',
+          title: 'Mooncake KV Pool',
+          collection: 'papers',
+          depth: 2,
+          inDegree: 0,
+          outDegree: 1,
+        },
+      ],
+      edges: [
+        {
+          id: 'notes/github/erisinky.md->notes/article/inkling-ikv.md',
+          sourcePath: 'notes/github/erisinky.md',
+          targetPath: 'notes/article/inkling-ikv.md',
+          kind: 'cites',
+          count: 1,
+        },
+        {
+          id: 'notes/papers/mooncake.md->notes/github/erisinky.md',
+          sourcePath: 'notes/papers/mooncake.md',
+          targetPath: 'notes/github/erisinky.md',
+          kind: 'links_to',
+          count: 1,
+        },
+      ],
+    };
+
+    const selectedPaths: string[] = [];
+    const selectedDepths: number[] = [];
+    const selectedDirections: GraphDirection[] = [];
+
+    const instance = mount(DependencyGraphSidebar, {
+      target: host,
+      props: {
+        rootPath: sampleGraph.rootPath,
+        graph: sampleGraph,
+        depth: 2,
+        direction: 'dependents',
+        loading: false,
+        hydrated: true,
+        errorMessage: null,
+        onSelectArticle: (p: string) => selectedPaths.push(p),
+        onDepthChange: (d: number) => selectedDepths.push(d),
+        onDirectionChange: (dir: GraphDirection) => selectedDirections.push(dir),
+      },
+    });
+    mountedCleanups.push(() => {
+      void unmount(instance);
+    });
+
+    const svgNodes = host.querySelectorAll<SVGGElement>('g.graph-node');
+    expect(svgNodes).toHaveLength(3);
+    expect(host.querySelectorAll('path.graph-edge')).toHaveLength(2);
+
+    const depthOneNode = [...svgNodes].find((el) =>
+      (el.getAttribute('aria-label') ?? '').includes('erisinky Engine'),
+    );
+    expect(depthOneNode).toBeDefined();
+    depthOneNode?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(selectedPaths).toContain('notes/github/erisinky.md');
+
+    const depthThreeBtn = [...host.querySelectorAll<HTMLButtonElement>('.seg-btn')].find(
+      (btn) => btn.textContent?.trim() === '3',
+    );
+    expect(depthThreeBtn).toBeDefined();
+    depthThreeBtn?.click();
+    expect(selectedDepths).toEqual([3]);
+
+    const refsBtn = [...host.querySelectorAll<HTMLButtonElement>('.seg-btn')].find(
+      (btn) => btn.textContent?.trim() === 'Refs',
+    );
+    expect(refsBtn).toBeDefined();
+    refsBtn?.click();
+    expect(selectedDirections).toEqual(['references']);
+
+    for (const width of [320, 768, 1360]) {
+      await page.viewport(width, 900);
       await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
       expect(
         document.documentElement.scrollWidth,

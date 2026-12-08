@@ -49,3 +49,21 @@ export const READER_DOC_CACHE_ENTRIES_MAX = 16;
 
 /** Service Worker Cache API bucket name for immutable `.osns` shards and manifest fallback. */
 export const SHARD_CACHE_NAME = 'okf-shards-v1';
+
+/** Minimum selectable hop depth for the interactive dependents graph. */
+export const GRAPH_DEPTH_MIN = 1;
+
+/** Default hop depth for the interactive dependents graph. */
+export const GRAPH_DEPTH_DEFAULT = 2;
+
+/** Maximum selectable hop depth for the interactive dependents graph. */
+export const GRAPH_DEPTH_MAX = 4;
+
+/** Hard upper bound on rendered document nodes in the interactive dependents graph. */
+export const GRAPH_NODES_MAX = 72;
+
+/** Hard upper bound on rendered directed edges in the interactive dependents graph. */
+export const GRAPH_EDGES_MAX = 180;
+
+/** Hard upper bound on BFS frontier relation RPC calls per graph build. */
+export const GRAPH_BFS_EXPANSIONS_MAX = 64;

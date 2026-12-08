@@ -95,6 +95,13 @@
       </a>
       <a
         class="nav-link"
+        href="/graph"
+        aria-current={isNavActive('/graph') ? 'page' : undefined}
+      >
+        Graph
+      </a>
+      <a
+        class="nav-link"
         href="/relations"
         aria-current={isNavActive('/relations') ? 'page' : undefined}
       >
