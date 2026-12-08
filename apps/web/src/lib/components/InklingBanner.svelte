@@ -68,7 +68,7 @@
 
     <div class="headline-group">
       <h1 id="hero-title" class="hero-title">
-        Inkling Research Graph<span class="cursor-bar" aria-hidden="true">_</span>
+        inkytinky<span class="cursor-bar" aria-hidden="true">_</span>
       </h1>
       <p class="subtitle">
         Citation-verified OKF corpus behind the

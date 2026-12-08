@@ -103,7 +103,7 @@
 </script>
 
 <svelte:head>
-  <title>{displayTitle} · Inkling Research Graph</title>
+  <title>{displayTitle} · inkytinky</title>
 </svelte:head>
 
 {#if loading && loaded === null}

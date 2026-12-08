@@ -81,8 +81,8 @@
 
 <header class="site-header">
   <div class="header-inner">
-    <a class="wordmark" href="/" aria-label="Inkling Research Graph Home">
-      INKLING<span class="wordmark-accent" aria-hidden="true">_</span>
+    <a class="wordmark" href="/" aria-label="inkytinky Home">
+      inkytinky<span class="wordmark-accent" aria-hidden="true">_</span>
     </a>
 
     <nav class="primary-nav" aria-label="Primary navigation">

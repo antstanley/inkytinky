@@ -12,7 +12,7 @@
   let {
     value,
     placeholder = 'Search OKF concepts, KV-cache cartridges, quantization, arXiv IDs…',
-    label = 'Search Inkling research corpus',
+    label = 'Search inkytinky research corpus',
     submitLabel = 'Search',
     inputId = 'portal-search-input',
     onValueChange,

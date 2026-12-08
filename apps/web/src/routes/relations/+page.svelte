@@ -11,7 +11,7 @@
 </script>
 
 <svelte:head>
-  <title>Relations · Inkling Research Graph</title>
+  <title>Relations · inkytinky</title>
 </svelte:head>
 
 <section class="redirect-card" role="status" aria-live="polite">

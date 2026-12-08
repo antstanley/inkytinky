@@ -223,7 +223,7 @@
 </script>
 
 <svelte:head>
-  <title>{query.trim() ? `${query.trim()} — Search · Inkling` : 'Search · Inkling Research Graph'}</title>
+  <title>{query.trim() ? `${query.trim()} — Search · inkytinky` : 'Search · inkytinky'}</title>
 </svelte:head>
 
 <div class="search-page">

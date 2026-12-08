@@ -155,7 +155,7 @@
 </script>
 
 <svelte:head>
-  <title>Relations: {selectedItem?.title ?? corpusPath} · Inkling</title>
+  <title>Relations: {selectedItem?.title ?? corpusPath} · inkytinky</title>
 </svelte:head>
 
 <div class="relations-page">

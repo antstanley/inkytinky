@@ -89,7 +89,7 @@
 </script>
 
 <svelte:head>
-  <title>Index Status & Diagnostics · Inkling Research Graph</title>
+  <title>Index Status & Diagnostics · inkytinky</title>
 </svelte:head>
 
 <div class="status-page">
