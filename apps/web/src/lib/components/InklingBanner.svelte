@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { BANNER_L2A } from '#lib/banner/l2a.ts';
+  import { BANNER_L2A, BANNER_L2A_ALT } from '#lib/banner/l2a.ts';
+  import MascotArt from '#lib/components/MascotArt.svelte';
   import { ARCHIVAL_CORPUS_DOCUMENT_COUNT } from '#lib/limits.ts';
   import { searchClient } from '#lib/search/client.svelte.ts';
 
@@ -107,18 +108,7 @@
   </div>
 
   <div class="art-stage">
-    <span class="corner tl" aria-hidden="true">┌</span>
-    <span class="corner tr" aria-hidden="true">┐</span>
-    <span class="corner bl" aria-hidden="true">└</span>
-    <span class="corner br" aria-hidden="true">┘</span>
-
-    <pre
-      class="ascii-art"
-      role="img"
-      aria-label="Inkling mascot portrait rendered in dense Nordwand Mono ASCII art holding a blue-tipped feather quill and crown parchment"
-    >{#each BANNER_L2A.data_rows as row, rowIdx (rowIdx)}{#each row as run, runIdx (runIdx)}{#if run[1] !== null}<span style="color: {run[1]}">{run[0]}</span>{:else}{run[0]}{/if}{/each}{#if rowIdx < BANNER_L2A.data_rows.length - 1}{'\n'}{/if}{/each}</pre>
-
-    <div class="floor-fade" aria-hidden="true"></div>
+    <MascotArt art={BANNER_L2A} alt={BANNER_L2A_ALT} variant="hero" />
   </div>
 </section>
 
@@ -237,71 +227,8 @@
     position: relative;
     z-index: 1;
     display: flex;
-    align-items: center;
-    justify-content: center;
     border-left: 1px solid var(--border-subtle);
-    background: radial-gradient(
-      circle at 50% 46%,
-      var(--surface-accent-subtle) 0%,
-      transparent 58%
-    );
     overflow: hidden;
-  }
-
-  .ascii-art {
-    margin: 0;
-    padding: 0;
-    font-family: var(--font-mono);
-    font-size: 5.8px;
-    line-height: 6.2px;
-    font-weight: 500;
-    letter-spacing: 0;
-    white-space: pre;
-    font-variant-ligatures: none;
-    font-feature-settings:
-      'liga' 0,
-      'dlig' 0,
-      'calt' 0;
-    user-select: none;
-  }
-
-  .corner {
-    position: absolute;
-    font-family: var(--font-mono);
-    font-size: 14px;
-    line-height: 1;
-    color: var(--border-corner);
-    pointer-events: none;
-  }
-
-  .corner.tl {
-    top: 12px;
-    left: 14px;
-  }
-
-  .corner.tr {
-    top: 12px;
-    right: 14px;
-  }
-
-  .corner.bl {
-    bottom: 12px;
-    left: 14px;
-  }
-
-  .corner.br {
-    bottom: 12px;
-    right: 14px;
-  }
-
-  .floor-fade {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 28px;
-    background: linear-gradient(to bottom, transparent, var(--surface-banner));
-    pointer-events: none;
   }
 
   @media (max-width: 959px) {
@@ -319,12 +246,6 @@
     .art-stage {
       border-left: 0;
       border-top: 1px solid var(--border-subtle);
-      padding: 20px 12px;
-    }
-
-    .ascii-art {
-      font-size: clamp(3.6px, 1.25vw, 5.8px);
-      line-height: clamp(3.9px, 1.34vw, 6.2px);
     }
   }
 </style>

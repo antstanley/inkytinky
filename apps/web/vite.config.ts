@@ -49,10 +49,10 @@ export default defineConfig({
     printWidth: 100,
     singleQuote: true,
     semi: true,
-    ignorePatterns: ['.svelte-kit/**', 'build/**', 'src/lib/banner/banner-l2a-data.json'],
+    ignorePatterns: ['.svelte-kit/**', 'build/**', 'src/lib/banner/*-l2a-data.json'],
   },
   lint: {
-    ignorePatterns: ['.svelte-kit/**', 'build/**', 'src/lib/banner/banner-l2a-data.json'],
+    ignorePatterns: ['.svelte-kit/**', 'build/**', 'src/lib/banner/*-l2a-data.json'],
     options: {
       typeAware: true,
       typeCheck: true,

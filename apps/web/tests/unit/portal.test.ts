@@ -2,7 +2,9 @@ import type { LookupResult } from 'okf-search-wasm';
 import * as v from 'valibot';
 import { describe, expect, it } from 'vite-plus/test';
 import { presignBatch } from '#lib/api/client.ts';
-import { BANNER_L2A } from '#lib/banner/l2a.ts';
+import { MASCOT_CALIBRATION_ALT, MASCOT_CALIBRATION_L2A } from '#lib/banner/calibration.ts';
+import { BANNER_L2A, BANNER_L2A_ALT } from '#lib/banner/l2a.ts';
+import { MASCOT_VISOR_ALT, MASCOT_VISOR_L2A } from '#lib/banner/visor.ts';
 import { CORPUS_PATH_BYTES_MAX, READER_DOC_CACHE_ENTRIES_MAX } from '#lib/limits.ts';
 import { splitFrontmatter } from '#lib/markdown/frontmatter.ts';
 import { computeBlake3Hash, verifyContentHash } from '#lib/markdown/integrity.ts';
@@ -580,20 +582,40 @@ describe('Relation edge normalization and URL safety guards', () => {
   });
 });
 
-describe('Approved L2a Sharp Dense ASCII banner payload', () => {
-  it('matches exact 112x63 printable ASCII dimensions', () => {
-    expect(BANNER_L2A.id).toBe('l2a-sharp-ascii');
-    expect(BANNER_L2A.cols).toBe(112);
-    expect(BANNER_L2A.rows).toBe(63);
-    expect(BANNER_L2A.data_rows).toHaveLength(63);
-    for (const row of BANNER_L2A.data_rows) {
-      for (const [text] of row) {
-        for (let i = 0; i < text.length; i += 1) {
-          const code = text.charCodeAt(i);
-          expect(code).toBeGreaterThanOrEqual(0x20);
-          expect(code).toBeLessThanOrEqual(0x7e);
+describe('Approved L2a Sharp Dense ASCII mascot payloads', () => {
+  it('matches exact 112x63 printable ASCII dimensions across Home (C2), Search (D), and Status (A) mascots', () => {
+    const mascots = [
+      { name: 'home-c2', asset: BANNER_L2A, alt: BANNER_L2A_ALT },
+      { name: 'search-d', asset: MASCOT_VISOR_L2A, alt: MASCOT_VISOR_ALT },
+      { name: 'status-a', asset: MASCOT_CALIBRATION_L2A, alt: MASCOT_CALIBRATION_ALT },
+    ] as const;
+
+    const fingerprints = new Set<string>();
+    for (const { name, asset, alt } of mascots) {
+      expect(asset.id, `${name} id`).toBe('l2a-sharp-ascii');
+      expect(asset.cols, `${name} cols`).toBe(112);
+      expect(asset.rows, `${name} rows`).toBe(63);
+      expect(asset.data_rows, `${name} row length`).toHaveLength(63);
+      expect(alt.length, `${name} alt`).toBeGreaterThan(20);
+
+      let rowConcat = '';
+      for (const row of asset.data_rows) {
+        let colLen = 0;
+        for (const [text] of row) {
+          colLen += text.length;
+          rowConcat += text;
+          for (let i = 0; i < text.length; i += 1) {
+            const code = text.charCodeAt(i);
+            expect(code).toBeGreaterThanOrEqual(0x20);
+            expect(code).toBeLessThanOrEqual(0x7e);
+          }
         }
+        expect(colLen, `${name} row width`).toBe(112);
       }
+      fingerprints.add(rowConcat);
     }
+
+    // Confirm all three pages ship distinct mascot artwork.
+    expect(fingerprints.size).toBe(3);
   });
 });

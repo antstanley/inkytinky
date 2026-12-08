@@ -3,8 +3,11 @@ import axe from 'axe-core';
 import { mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { page } from 'vite-plus/test/browser';
+import { MASCOT_CALIBRATION_ALT, MASCOT_CALIBRATION_L2A } from '#lib/banner/calibration.ts';
+import { MASCOT_VISOR_ALT, MASCOT_VISOR_L2A } from '#lib/banner/visor.ts';
 import DependencyGraphSidebar from '#lib/components/DependencyGraphSidebar.svelte';
 import InklingBanner from '#lib/components/InklingBanner.svelte';
+import MascotArt from '#lib/components/MascotArt.svelte';
 import ProvenanceCard from '#lib/components/ProvenanceCard.svelte';
 import type { DependencyGraph, GraphDirection } from '#lib/graph/dependents.ts';
 import { renderMarkdownDocument } from '#lib/markdown/render.ts';
@@ -182,6 +185,81 @@ describe('Approved L2a Sharp Dense ASCII hero banner visual, font, responsive & 
     for (const width of [320, 768, 1360]) {
       await page.viewport(width, 900);
       // Allow browser layout reflow to settle.
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      expect(
+        document.documentElement.scrollWidth,
+        `expected zero horizontal overflow at ${width}px`,
+      ).toBeLessThanOrEqual(window.innerWidth);
+    }
+
+    await page.viewport(1360, 900);
+    const axeResults = await axe.run(document.body, {
+      runOnly: {
+        type: 'tag',
+        values: ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'],
+      },
+    });
+    expect(
+      axeResults.violations,
+      `axe-core WCAG 2.2 AA violations: ${JSON.stringify(axeResults.violations, null, 2)}`,
+    ).toEqual([]);
+  });
+
+  it('renders compact Search (D) and Status (A) MascotArt stages with ligatures locked, zero overflow, and WCAG 2.2 AA compliance', async () => {
+    document.documentElement.dataset['theme'] = 'dark';
+    const main = document.createElement('main');
+    main.innerHTML = '<h1>Mascot compact host</h1>';
+    const host = document.createElement('div');
+    host.style.display = 'grid';
+    host.style.gap = '16px';
+    main.appendChild(host);
+    document.body.appendChild(main);
+
+    const visorCard = document.createElement('div');
+    visorCard.style.backgroundColor = 'var(--surface-banner)';
+    host.appendChild(visorCard);
+    const visorInst = mount(MascotArt, {
+      target: visorCard,
+      props: {
+        art: MASCOT_VISOR_L2A,
+        alt: MASCOT_VISOR_ALT,
+        variant: 'compact',
+        caption: 'OPTIC INSPECT · SEARCH',
+      },
+    });
+    mountedCleanups.push(() => {
+      void unmount(visorInst);
+    });
+
+    const calCard = document.createElement('div');
+    calCard.style.backgroundColor = 'var(--surface-banner)';
+    host.appendChild(calCard);
+    const calInst = mount(MascotArt, {
+      target: calCard,
+      props: {
+        art: MASCOT_CALIBRATION_L2A,
+        alt: MASCOT_CALIBRATION_ALT,
+        variant: 'compact',
+        caption: 'SELF-CALIBRATION · DIAGNOSTICS',
+      },
+    });
+    mountedCleanups.push(() => {
+      void unmount(calInst);
+    });
+
+    await document.fonts.load("500 12px 'Nordwand Mono'");
+    await document.fonts.ready;
+
+    const asciiNodes = main.querySelectorAll<HTMLElement>('pre.ascii-art');
+    expect(asciiNodes).toHaveLength(2);
+    for (const node of asciiNodes) {
+      expect(node.getAttribute('role')).toBe('img');
+      expect((node.getAttribute('aria-label') ?? '').length).toBeGreaterThan(20);
+      expect(getComputedStyle(node).fontVariantLigatures).toBe('none');
+    }
+
+    for (const width of [320, 768, 1360]) {
+      await page.viewport(width, 900);
       await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
       expect(
         document.documentElement.scrollWidth,

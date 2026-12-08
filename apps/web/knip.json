@@ -9,7 +9,7 @@
   ],
   "project": ["src/**/*.{ts,svelte}!", "tests/**/*.ts"],
   "tags": ["-public"],
-  "ignore": [".svelte-kit/**", "build/**", "src/lib/banner/banner-l2a-data.json"],
+  "ignore": [".svelte-kit/**", "build/**", "src/lib/banner/*-l2a-data.json"],
   "ignoreBinaries": ["vp", "svelte-check"],
   "ignoreDependencies": [
     "playwright",

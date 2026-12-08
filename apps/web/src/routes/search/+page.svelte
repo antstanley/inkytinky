@@ -8,7 +8,9 @@
     SearchRequest,
     Truncation,
   } from 'okf-search-wasm';
+  import { MASCOT_VISOR_ALT, MASCOT_VISOR_L2A } from '#lib/banner/visor.ts';
   import FacetPanel, { type SearchFilterState } from '#lib/components/FacetPanel.svelte';
+  import MascotArt from '#lib/components/MascotArt.svelte';
   import ResultCard from '#lib/components/ResultCard.svelte';
   import SearchBar from '#lib/components/SearchBar.svelte';
   import { SEARCH_DEBOUNCE_MS, SEARCH_PAGE_RESULTS_DEFAULT } from '#lib/limits.ts';
@@ -290,6 +292,20 @@
         </div>
       {/if}
     </section>
+
+    <aside class="mascot-rail" aria-label="Search workspace mascot">
+      <div class="mascot-card">
+        <MascotArt
+          art={MASCOT_VISOR_L2A}
+          alt={MASCOT_VISOR_ALT}
+          variant="compact"
+          caption="OPTIC INSPECT · SEARCH"
+        />
+        <p class="mascot-meta">
+          Local <code>okf-search-wasm</code> fusion across metadata &amp; body shards.
+        </p>
+      </div>
+    </aside>
   </div>
 </div>
 
@@ -315,9 +331,38 @@
 
   .workspace-grid {
     display: grid;
-    grid-template-columns: 260px minmax(0, 820px);
+    grid-template-columns: 260px minmax(0, 1fr) 292px;
     gap: 20px;
     align-items: start;
+  }
+
+  .mascot-rail {
+    position: sticky;
+    top: calc(var(--header-height) + 16px);
+    min-width: 0;
+  }
+
+  .mascot-card {
+    background-color: var(--surface-banner);
+    border: 1px solid var(--border-subtle);
+    border-top: 2px solid var(--accent-primary);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+  }
+
+  .mascot-meta {
+    margin: 0;
+    padding: 10px 14px;
+    border-top: 1px solid var(--border-subtle);
+    background-color: var(--surface-panel);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    line-height: 1.5;
+    color: var(--ink-muted);
+  }
+
+  .mascot-meta code {
+    color: var(--accent-parchment);
   }
 
   .results-column {
@@ -393,15 +438,25 @@
     background-color: var(--surface-hover);
   }
 
-  @media (max-width: 1023px) {
+  @media (max-width: 1199px) {
     .workspace-grid {
       grid-template-columns: 240px minmax(0, 1fr);
+    }
+
+    .mascot-rail {
+      position: static;
+      grid-column: 1 / -1;
+      max-width: 340px;
     }
   }
 
   @media (max-width: 767px) {
     .workspace-grid {
       grid-template-columns: 1fr;
+    }
+
+    .mascot-rail {
+      max-width: 100%;
     }
   }
 </style>
