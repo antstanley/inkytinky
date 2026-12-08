@@ -88,5 +88,10 @@ export function parsePortalStackConfig(raw: unknown): PortalStackConfig {
   if (!cfg.signingPublicKeyPem.includes('BEGIN PUBLIC KEY')) {
     throw new Error('signingPublicKeyPem must be an SPKI PEM-encoded RSA public key');
   }
-  return cfg;
+  // AWS::CloudFront::PublicKey rejects EncodedKey values lacking a trailing LF newline.
+  const normalizedPem = `${cfg.signingPublicKeyPem.replaceAll('\r\n', '\n').trim()}\n`;
+  return {
+    ...cfg,
+    signingPublicKeyPem: normalizedPem,
+  };
 }

@@ -112,7 +112,6 @@ jobs:
             -c "region=${AWS_REGION}" \
             -c "signingKeySecretArn=${SIGNING_KEY_SECRET_ARN}" \
             -c "originVerifySecretArn=${ORIGIN_VERIFY_SECRET_ARN}" \
-            -c "signingPublicKeyPem=${CLOUDFRONT_SIGNING_PUBLIC_KEY_PEM}" \
             -c "apiLambdaCodeDir=../target/lambda/api-lambda" \
             -c "indexerLambdaCodeDir=../target/lambda/indexer-lambda"
 

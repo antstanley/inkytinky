@@ -34,7 +34,10 @@ const derivedOriginVerifyHeader = `{{resolve:secretsmanager:${originVerifySecret
 
 const config = parsePortalStackConfig({
   envName: rawContext('envName') ?? 'dev',
-  signingPublicKeyPem: rawContext('signingPublicKeyPem') ?? SYNTH_PLACEHOLDER_PUBLIC_KEY_PEM,
+  signingPublicKeyPem:
+    nonEmptyString(rawContext('signingPublicKeyPem')) ??
+    nonEmptyString(process.env['CLOUDFRONT_SIGNING_PUBLIC_KEY_PEM']) ??
+    SYNTH_PLACEHOLDER_PUBLIC_KEY_PEM,
   signingKeySecretArn: rawContext('signingKeySecretArn') ?? PLACEHOLDER_SIGNING_SECRET_ARN,
   originVerifySecretArn,
   originVerifyHeaderValue: rawContext('originVerifyHeaderValue') ?? derivedOriginVerifyHeader,

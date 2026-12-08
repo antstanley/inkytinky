@@ -278,5 +278,11 @@ describe('parsePortalStackConfig validation bounds', () => {
     expect(
       parsePortalStackConfig({ ...validInput, signedUrlTtlSeconds: 900 }).signedUrlTtlSeconds,
     ).toBe(900);
+    const normalized = parsePortalStackConfig({
+      ...validInput,
+      signingPublicKeyPem: TEST_PUBLIC_KEY_PEM.replaceAll('\n', '\r\n'),
+    });
+    expect(normalized.signingPublicKeyPem.endsWith('\n')).toBe(true);
+    expect(normalized.signingPublicKeyPem.includes('\r')).toBe(false);
   });
 });
