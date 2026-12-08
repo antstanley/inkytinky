@@ -208,11 +208,13 @@ describe('PortalStack CDK topology and security boundaries', () => {
     expect(apiPolicyJson).not.toContain('"s3:DeleteObject"');
     expect(apiPolicyJson).not.toContain('index-state/');
     expect(apiPolicyJson).not.toContain('sqs:');
+    expect(apiPolicyJson).toContain('"StringLikeIfExists"');
 
     const indexerPolicyJson = JSON.stringify(indexerEntry?.[1]);
     expect(indexerPolicyJson).not.toContain('"s3:DeleteObject"');
     expect(indexerPolicyJson).not.toContain('secretsmanager:');
     expect(indexerPolicyJson).toContain('cloudfront:CreateInvalidation');
+    expect(indexerPolicyJson).toContain('"StringLikeIfExists"');
 
     // Verify EventBridge rules route into SQS FIFO with static MessageGroupId "corpus-index".
     template.hasResourceProperties('AWS::Events::Rule', {

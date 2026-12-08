@@ -28,6 +28,14 @@ if [[ -f "$ROOT_DIR/index.md" ]]; then
     --content-type "text/markdown; charset=utf-8"
 fi
 
+# Ensure index-state/scope.json exists before bulk-uploading notes/ so SQS FIFO
+# batches triggered mid-sync immediately fast-skip out-of-scope files cleanly.
+if [[ ${#DRY_RUN_FLAG[@]} -eq 0 ]] && ! aws s3api head-object --bucket "$BUCKET" --key "index-state/scope.json" >/dev/null 2>&1; then
+  echo "Bootstrapping initial index-state/scope.json prior to bulk notes sync ..."
+  aws s3 cp "$ROOT_DIR/config/index-scope.json" "s3://$BUCKET/index-state/scope.json" \
+    --content-type "application/json"
+fi
+
 echo "Syncing notes/**/*.md -> s3://$BUCKET/corpus/notes/ (strictly .md only)"
 aws s3 sync "${DRY_RUN_FLAG[@]}" "$ROOT_DIR/notes/" "s3://$BUCKET/corpus/notes/" \
   --delete \

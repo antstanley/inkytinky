@@ -134,6 +134,12 @@ EOF
   fi
 
   local deploy_policy="$TMP_DIR/${cdk_env}-policy.json"
+  # CloudFormation truncates stack-name prefixes in auto-generated S3/Lambda physical IDs at 25 chars
+  # (e.g., `InklingPortalStack-staging` -> `InklingPortalStack-stagin-`).
+  local stack_name="InklingPortalStack-${cdk_env}"
+  local cfn_prefix="${stack_name:0:25}"
+  local s3_prefix
+  s3_prefix="$(printf '%s' "$cfn_prefix" | tr '[:upper:]' '[:lower:]')"
   cat > "$deploy_policy" <<EOF
 {
   "Version": "2012-10-17",
@@ -157,7 +163,7 @@ EOF
         "cloudformation:DescribeStacks",
         "cloudformation:DescribeStackEvents"
       ],
-      "Resource": "arn:aws:cloudformation:${AWS_REGION}:${ACCOUNT_ID}:stack/InklingPortalStack-${cdk_env}/*"
+      "Resource": "arn:aws:cloudformation:${AWS_REGION}:${ACCOUNT_ID}:stack/${stack_name}/*"
     },
     {
       "Sid": "SyncWebAndCorpusBuckets",
@@ -169,8 +175,8 @@ EOF
         "s3:DeleteObject"
       ],
       "Resource": [
-        "arn:aws:s3:::inklingportalstack-${cdk_env}-*",
-        "arn:aws:s3:::inklingportalstack-${cdk_env}-*/*"
+        "arn:aws:s3:::${s3_prefix}-*",
+        "arn:aws:s3:::${s3_prefix}-*/*"
       ]
     },
     {
@@ -183,7 +189,7 @@ EOF
       "Sid": "InvokeIndexerLambda",
       "Effect": "Allow",
       "Action": "lambda:InvokeFunction",
-      "Resource": "arn:aws:lambda:${AWS_REGION}:${ACCOUNT_ID}:function:InklingPortalStack-${cdk_env}-*"
+      "Resource": "arn:aws:lambda:${AWS_REGION}:${ACCOUNT_ID}:function:${cfn_prefix}-*"
     }
   ]
 }

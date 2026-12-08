@@ -56,14 +56,15 @@ aws configure set default.s3.max_concurrent_requests 64
 "$ROOT_DIR/scripts/sync-corpus.sh" "$CORPUS_BUCKET"
 
 # Trigger an explicit synchronous full rebuild so index/manifest.osnm is guaranteed ready
-# before post-deploy smoke verification runs (retries once if an SQS batch committed concurrently).
-PAYLOAD='{"mode":"full","reason":"ci-deploy"}'
+# before post-deploy smoke verification runs (retries if an SQS batch commits concurrently).
+PAYLOAD='{"mode":"full","reason":"ci-deploy","prune_retired_shards":true}'
 OUT_FILE="$(mktemp)"
 trap 'rm -f "$OUT_FILE"' EXIT
 
-for attempt in 1 2 3; do
-  echo "Invoking $INDEXER_FN (attempt $attempt/3) with full rebuild request ..."
+for attempt in 1 2 3 4 5; do
+  echo "Invoking $INDEXER_FN (attempt $attempt/5) with full rebuild request ..."
   if aws lambda invoke \
+    --cli-read-timeout 180 \
     --function-name "$INDEXER_FN" \
     --cli-binary-format raw-in-base64-out \
     --payload "$PAYLOAD" \
@@ -74,7 +75,7 @@ for attempt in 1 2 3; do
     fi
     echo "Indexer returned error (likely concurrent SQS manifest commit): $(cat "$OUT_FILE")"
   fi
-  if [[ "$attempt" -eq 3 ]]; then
+  if [[ "$attempt" -eq 5 ]]; then
     if [[ "$MANIFEST_PRESENT" == "false" ]] && ! aws s3api head-object --bucket "$CORPUS_BUCKET" --key "index/manifest.osnm" >/dev/null 2>&1; then
       echo "error: indexer rebuild failed and index/manifest.osnm is still absent" >&2
       exit 1

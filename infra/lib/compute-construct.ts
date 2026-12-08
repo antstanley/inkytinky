@@ -141,7 +141,9 @@ function grantApiLeastPrivilege(
       actions: ['s3:ListBucket'],
       resources: [corpusDataBucket.bucketArn],
       conditions: {
-        StringLike: {
+        // StringLikeIfExists keeps ListBucket scoped to `corpus/*` while allowing S3's
+        // internal ListBucket check during HeadObject/GetObject to return honest 404s.
+        StringLikeIfExists: {
           's3:prefix': ['corpus/*'],
         },
       },
@@ -163,7 +165,9 @@ function grantIndexerLeastPrivilege(indexerLambda: LambdaFunction, corpusDataBuc
       actions: ['s3:ListBucket'],
       resources: [corpusDataBucket.bucketArn],
       conditions: {
-        StringLike: {
+        // StringLikeIfExists keeps ListBucket scoped while letting GetObject return honest
+        // 404 NoSuchKey when manifests do not exist yet on first environment bootstrap.
+        StringLikeIfExists: {
           's3:prefix': ['corpus/*', 'index/*', 'index-state/*'],
         },
       },
