@@ -28,31 +28,42 @@ const rawContext = (key: string): unknown => app.node.tryGetContext(key);
 const nonEmptyString = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
 
+const resolveParam = (contextKey: string, envKey: string): string | undefined =>
+  nonEmptyString(rawContext(contextKey)) ?? nonEmptyString(process.env[envKey]);
+
 const originVerifySecretArn =
-  nonEmptyString(rawContext('originVerifySecretArn')) ?? PLACEHOLDER_ORIGIN_VERIFY_SECRET_ARN;
+  resolveParam('originVerifySecretArn', 'ORIGIN_VERIFY_SECRET_ARN') ??
+  PLACEHOLDER_ORIGIN_VERIFY_SECRET_ARN;
 const derivedOriginVerifyHeader = `{{resolve:secretsmanager:${originVerifySecretArn}:SecretString:::}}`;
 
+const domainName = resolveParam('domainName', 'SITE_DOMAIN');
+const hostedZoneId = resolveParam('hostedZoneId', 'HOSTED_ZONE_ID');
+const hostedZoneName = resolveParam('hostedZoneName', 'HOSTED_ZONE_NAME');
+const apiLambdaCodeDir = resolveParam('apiLambdaCodeDir', 'API_LAMBDA_CODE_DIR');
+const indexerLambdaCodeDir = resolveParam('indexerLambdaCodeDir', 'INDEXER_LAMBDA_CODE_DIR');
+
 const config = parsePortalStackConfig({
-  envName: rawContext('envName') ?? 'dev',
+  envName: resolveParam('envName', 'CDK_ENV_NAME') ?? 'dev',
   signingPublicKeyPem:
-    nonEmptyString(rawContext('signingPublicKeyPem')) ??
-    nonEmptyString(process.env['CLOUDFRONT_SIGNING_PUBLIC_KEY_PEM']) ??
+    resolveParam('signingPublicKeyPem', 'CLOUDFRONT_SIGNING_PUBLIC_KEY_PEM') ??
     SYNTH_PLACEHOLDER_PUBLIC_KEY_PEM,
-  signingKeySecretArn: rawContext('signingKeySecretArn') ?? PLACEHOLDER_SIGNING_SECRET_ARN,
+  signingKeySecretArn:
+    resolveParam('signingKeySecretArn', 'SIGNING_KEY_SECRET_ARN') ?? PLACEHOLDER_SIGNING_SECRET_ARN,
   originVerifySecretArn,
-  originVerifyHeaderValue: rawContext('originVerifyHeaderValue') ?? derivedOriginVerifyHeader,
-  ...(rawContext('apiLambdaCodeDir') !== undefined
-    ? { apiLambdaCodeDir: rawContext('apiLambdaCodeDir') }
-    : {}),
-  ...(rawContext('indexerLambdaCodeDir') !== undefined
-    ? { indexerLambdaCodeDir: rawContext('indexerLambdaCodeDir') }
-    : {}),
+  originVerifyHeaderValue:
+    resolveParam('originVerifyHeaderValue', 'ORIGIN_VERIFY_HEADER_VALUE') ??
+    derivedOriginVerifyHeader,
+  ...(domainName !== undefined ? { domainName } : {}),
+  ...(hostedZoneId !== undefined ? { hostedZoneId } : {}),
+  ...(hostedZoneName !== undefined ? { hostedZoneName } : {}),
+  ...(apiLambdaCodeDir !== undefined ? { apiLambdaCodeDir } : {}),
+  ...(indexerLambdaCodeDir !== undefined ? { indexerLambdaCodeDir } : {}),
 });
 
 const account =
-  nonEmptyString(rawContext('account')) ?? nonEmptyString(process.env['CDK_DEFAULT_ACCOUNT']);
+  resolveParam('account', 'AWS_ACCOUNT_ID') ?? nonEmptyString(process.env['CDK_DEFAULT_ACCOUNT']);
 const region =
-  nonEmptyString(rawContext('region')) ?? nonEmptyString(process.env['CDK_DEFAULT_REGION']);
+  resolveParam('region', 'AWS_REGION') ?? nonEmptyString(process.env['CDK_DEFAULT_REGION']);
 
 new PortalStack(app, `InklingPortalStack-${config.envName}`, {
   config,

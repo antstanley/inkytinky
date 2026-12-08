@@ -286,5 +286,98 @@ describe('parsePortalStackConfig validation bounds', () => {
     });
     expect(normalized.signingPublicKeyPem.endsWith('\n')).toBe(true);
     expect(normalized.signingPublicKeyPem.includes('\r')).toBe(false);
+
+    // Partial or mismatched custom domain configurations must be rejected.
+    expect(() =>
+      parsePortalStackConfig({ ...validInput, domainName: 'staging.example.dev' }),
+    ).toThrow();
+    expect(() =>
+      parsePortalStackConfig({
+        ...validInput,
+        domainName: 'other.org',
+        hostedZoneId: 'Z1234567890ABC',
+        hostedZoneName: 'example.dev',
+      }),
+    ).toThrow();
+  });
+});
+
+describe('PortalStack custom domain, ACM certificate, and Route 53 aliases', () => {
+  function synthCustomDomain(envName: 'staging' | 'prod', domainName: string): Template {
+    const app = new App();
+    const config = parsePortalStackConfig({
+      envName,
+      signingPublicKeyPem: TEST_PUBLIC_KEY_PEM,
+      signingKeySecretArn: 'arn:aws:secretsmanager:us-east-1:123456789012:secret:signing-key-abc',
+      originVerifySecretArn:
+        'arn:aws:secretsmanager:us-east-1:123456789012:secret:origin-verify-xyz',
+      originVerifyHeaderValue: 'test-origin-verify-header-value',
+      domainName,
+      hostedZoneId: 'Z1234567890ABC',
+      hostedZoneName: 'example.dev',
+    });
+    const stack = new PortalStack(app, `CustomDomainStack-${envName}`, { config });
+    return Template.fromStack(stack);
+  }
+
+  it('provisions ACM cert, CloudFront alias, A/AAAA records, and same-origin signing domain for staging subdomain', () => {
+    const t = synthCustomDomain('staging', 'staging.example.dev');
+    t.hasResourceProperties('AWS::CertificateManager::Certificate', {
+      DomainName: 'staging.example.dev',
+      ValidationMethod: 'DNS',
+    });
+    t.hasResourceProperties('AWS::CloudFront::Distribution', {
+      DistributionConfig: {
+        Aliases: ['staging.example.dev'],
+        ViewerCertificate: Match.objectLike({
+          AcmCertificateArn: Match.anyValue(),
+          SslSupportMethod: 'sni-only',
+        }),
+      },
+    });
+    t.hasResourceProperties('AWS::Route53::RecordSet', {
+      Name: 'staging.example.dev.',
+      Type: 'A',
+      HostedZoneId: 'Z1234567890ABC',
+      AliasTarget: Match.anyValue(),
+    });
+    t.hasResourceProperties('AWS::Route53::RecordSet', {
+      Name: 'staging.example.dev.',
+      Type: 'AAAA',
+      HostedZoneId: 'Z1234567890ABC',
+      AliasTarget: Match.anyValue(),
+    });
+    t.hasResourceProperties('AWS::Lambda::Function', {
+      Environment: {
+        Variables: Match.objectLike({
+          CLOUDFRONT_DOMAIN: 'staging.example.dev',
+        }),
+      },
+    });
+    t.hasOutput('PublicUrl', { Value: 'https://staging.example.dev' });
+  });
+
+  it('provisions apex A/AAAA records and same-origin signing domain for prod root domain', () => {
+    const t = synthCustomDomain('prod', 'example.dev');
+    t.hasResourceProperties('AWS::Route53::RecordSet', {
+      Name: 'example.dev.',
+      Type: 'A',
+      HostedZoneId: 'Z1234567890ABC',
+      AliasTarget: Match.anyValue(),
+    });
+    t.hasResourceProperties('AWS::Route53::RecordSet', {
+      Name: 'example.dev.',
+      Type: 'AAAA',
+      HostedZoneId: 'Z1234567890ABC',
+      AliasTarget: Match.anyValue(),
+    });
+    t.hasResourceProperties('AWS::Lambda::Function', {
+      Environment: {
+        Variables: Match.objectLike({
+          CLOUDFRONT_DOMAIN: 'example.dev',
+        }),
+      },
+    });
+    t.hasOutput('PublicUrl', { Value: 'https://example.dev' });
   });
 });

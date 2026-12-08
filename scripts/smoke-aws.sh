@@ -8,6 +8,27 @@ fi
 
 BASE_URL="${1%/}"
 SAMPLE_PATH="${2:-notes/article/inkling-ikv.md}"
+ALLOW_UNPOPULATED_CORPUS="${ALLOW_UNPOPULATED_CORPUS:-false}"
+
+wait_for_status() {
+  local url="$1"
+  local expected="$2"
+  local max_attempts="${3:-12}"
+  local attempt
+  local code="000"
+  for attempt in $(seq 1 "$max_attempts"); do
+    code="$(curl -sS -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || echo "000")"
+    if [[ "$code" == "$expected" ]]; then
+      echo "$code"
+      return 0
+    fi
+    if [[ "$attempt" -lt "$max_attempts" ]]; then
+      sleep 5
+    fi
+  done
+  echo "$code"
+  return 1
+}
 
 retry_curl() {
   local url="$1"
@@ -24,8 +45,8 @@ retry_curl() {
 }
 
 echo "[1/7] Checking SPA shell GET $BASE_URL/ and deep-link /doc/$SAMPLE_PATH ..."
-HOME_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/")"
-DEEP_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/doc/$SAMPLE_PATH")"
+HOME_STATUS="$(wait_for_status "$BASE_URL/" "200" 12 || true)"
+DEEP_STATUS="$(wait_for_status "$BASE_URL/doc/$SAMPLE_PATH" "200" 6 || true)"
 if [[ "$HOME_STATUS" != "200" || "$DEEP_STATUS" != "200" ]]; then
   echo "error: expected 200 for / ($HOME_STATUS) and /doc/... ($DEEP_STATUS)" >&2
   exit 1
@@ -50,22 +71,57 @@ print("  OK:", data["service"], data["version"])
 PY
 
 echo "[4/7] Checking GET $BASE_URL/api/v1/index/status ..."
-STATUS_JSON="$(retry_curl "$BASE_URL/api/v1/index/status")"
-python3 - "$STATUS_JSON" <<'PY'
+STATUS_BODY_FILE="$(mktemp)"
+trap 'rm -f "$STATUS_BODY_FILE"' EXIT
+STATUS_CODE="000"
+for attempt in 1 2 3 4 5 6; do
+  STATUS_CODE="$(curl -sS -o "$STATUS_BODY_FILE" -w '%{http_code}' "$BASE_URL/api/v1/index/status" 2>/dev/null || echo "000")"
+  if [[ "$STATUS_CODE" == "200" ]]; then
+    break
+  fi
+  if [[ "$STATUS_CODE" == "503" && "$ALLOW_UNPOPULATED_CORPUS" == "true" ]]; then
+    break
+  fi
+  if [[ "$attempt" -lt 6 ]]; then
+    sleep 5
+  fi
+done
+
+CORPUS_READY="true"
+if [[ "$STATUS_CODE" == "200" ]]; then
+  python3 - "$STATUS_BODY_FILE" <<'PY'
 import json, sys
-data = json.loads(sys.argv[1])
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    data = json.load(fh)
 assert data.get("manifest_url") == "/index/manifest.osnm", f"unexpected status: {data}"
 assert data.get("document_count", 0) > 0, f"expected non-zero document_count: {data}"
 print("  OK: generation", data["generation_id"], "docs=", data["document_count"])
 PY
-
-echo "[5/7] Checking GET $BASE_URL/index/manifest.osnm ..."
-MANIFEST_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/index/manifest.osnm")"
-if [[ "$MANIFEST_STATUS" != "200" ]]; then
-  echo "error: expected 200 for /index/manifest.osnm, got $MANIFEST_STATUS" >&2
+elif [[ "$STATUS_CODE" == "503" && "$ALLOW_UNPOPULATED_CORPUS" == "true" ]]; then
+  python3 - "$STATUS_BODY_FILE" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    data = json.load(fh)
+assert data.get("code") == "index_not_ready", f"unexpected 503 payload: {data}"
+print("  INFO: index_not_ready (corpus sync not yet run for this environment)")
+PY
+  CORPUS_READY="false"
+else
+  echo "error: GET /api/v1/index/status returned HTTP $STATUS_CODE: $(cat "$STATUS_BODY_FILE")" >&2
   exit 1
 fi
-echo "  OK: HTTP 200"
+
+if [[ "$CORPUS_READY" == "true" ]]; then
+  echo "[5/7] Checking GET $BASE_URL/index/manifest.osnm ..."
+  MANIFEST_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/index/manifest.osnm")"
+  if [[ "$MANIFEST_STATUS" != "200" ]]; then
+    echo "error: expected 200 for /index/manifest.osnm, got $MANIFEST_STATUS" >&2
+    exit 1
+  fi
+  echo "  OK: HTTP 200"
+else
+  echo "[5/7] Skipping /index/manifest.osnm check (corpus not yet synced)."
+fi
 
 echo "[6/7] Verifying unsigned GET $BASE_URL/corpus/$SAMPLE_PATH is denied (HTTP 403) ..."
 UNSIGNED_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/corpus/$SAMPLE_PATH")"
@@ -75,20 +131,26 @@ if [[ "$UNSIGNED_STATUS" != "403" ]]; then
 fi
 echo "  OK: HTTP 403 (CloudFront Trusted Key Group enforced)"
 
-echo "[7/7] Presigning and downloading $SAMPLE_PATH ..."
-PRESIGN_JSON="$(curl -fsS --get --data-urlencode "path=$SAMPLE_PATH" "$BASE_URL/api/v1/documents/presign")"
-SIGNED_URL="$(python3 - "$PRESIGN_JSON" <<'PY'
+if [[ "$CORPUS_READY" == "true" ]]; then
+  echo "[7/7] Presigning and downloading $SAMPLE_PATH ..."
+  PRESIGN_JSON="$(curl -fsS --get --data-urlencode "path=$SAMPLE_PATH" "$BASE_URL/api/v1/documents/presign")"
+  SIGNED_URL="$(python3 - "$PRESIGN_JSON" "$BASE_URL" <<'PY'
 import json, sys
 data = json.loads(sys.argv[1])
+base_url = sys.argv[2]
 url = data["url"]
-assert url.startswith("https://"), f"expected https signed url, got {url}"
+assert url.startswith(f"{base_url}/corpus/"), f"expected same-origin signed url under {base_url}/corpus/, got {url}"
 print(url)
 PY
-)"
-BODY_BYTES="$(curl -fsS "$SIGNED_URL" | wc -c | tr -d ' ')"
-if [[ "$BODY_BYTES" -le 0 ]]; then
-  echo "error: signed document download returned empty body" >&2
-  exit 1
+  )"
+  BODY_BYTES="$(curl -fsS "$SIGNED_URL" | wc -c | tr -d ' ')"
+  if [[ "$BODY_BYTES" -le 0 ]]; then
+    echo "error: signed document download returned empty body" >&2
+    exit 1
+  fi
+  echo "  OK: downloaded $BODY_BYTES bytes via same-origin CloudFront signed URL"
+else
+  echo "[7/7] Skipping presigned corpus download check (corpus not yet synced)."
 fi
-echo "  OK: downloaded $BODY_BYTES bytes via CloudFront signed URL"
+
 echo "All AWS smoke checks passed."

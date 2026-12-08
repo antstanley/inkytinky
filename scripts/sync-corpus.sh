@@ -2,10 +2,11 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CORPUS_DIR="${CORPUS_DIR:-$ROOT_DIR/../inkling-research-graph}"
 cd "$ROOT_DIR"
 
 if [[ $# -lt 1 ]]; then
-  echo "Usage: $0 <s3-corpus-bucket-name> [--dry-run]" >&2
+  echo "Usage: CORPUS_DIR=/path/to/corpus $0 <s3-corpus-bucket-name> [--dry-run]" >&2
   exit 1
 fi
 
@@ -15,16 +16,21 @@ if [[ "${2:-}" == "--dry-run" ]]; then
   DRY_RUN_FLAG=(--dryrun)
 fi
 
+if [[ ! -d "$CORPUS_DIR/notes" || ! -f "$CORPUS_DIR/README.md" ]]; then
+  echo "error: corpus directory not found at $CORPUS_DIR (set CORPUS_DIR to inkling-research-graph checkout)" >&2
+  exit 1
+fi
+
 if [[ ! -f "$ROOT_DIR/config/index-scope.json" ]]; then
   echo "error: config/index-scope.json not found" >&2
   exit 1
 fi
 
-echo "Syncing root README.md and archival index.md -> s3://$BUCKET/corpus/"
-aws s3 cp "${DRY_RUN_FLAG[@]}" "$ROOT_DIR/README.md" "s3://$BUCKET/corpus/README.md" \
+echo "Syncing root README.md and archival index.md from $CORPUS_DIR -> s3://$BUCKET/corpus/"
+aws s3 cp "${DRY_RUN_FLAG[@]}" "$CORPUS_DIR/README.md" "s3://$BUCKET/corpus/README.md" \
   --content-type "text/markdown; charset=utf-8"
-if [[ -f "$ROOT_DIR/index.md" ]]; then
-  aws s3 cp "${DRY_RUN_FLAG[@]}" "$ROOT_DIR/index.md" "s3://$BUCKET/corpus/index.md" \
+if [[ -f "$CORPUS_DIR/index.md" ]]; then
+  aws s3 cp "${DRY_RUN_FLAG[@]}" "$CORPUS_DIR/index.md" "s3://$BUCKET/corpus/index.md" \
     --content-type "text/markdown; charset=utf-8"
 fi
 
@@ -36,8 +42,8 @@ if [[ ${#DRY_RUN_FLAG[@]} -eq 0 ]] && ! aws s3api head-object --bucket "$BUCKET"
     --content-type "application/json"
 fi
 
-echo "Syncing notes/**/*.md -> s3://$BUCKET/corpus/notes/ (strictly .md only)"
-aws s3 sync "${DRY_RUN_FLAG[@]}" "$ROOT_DIR/notes/" "s3://$BUCKET/corpus/notes/" \
+echo "Syncing notes/**/*.md from $CORPUS_DIR/notes/ -> s3://$BUCKET/corpus/notes/ (strictly .md only)"
+aws s3 sync "${DRY_RUN_FLAG[@]}" "$CORPUS_DIR/notes/" "s3://$BUCKET/corpus/notes/" \
   --delete \
   --exclude "*" \
   --include "*.md" \

@@ -64,6 +64,4 @@ jobs:
     uses: ./.github/workflows/_deploy.yml
     with:
       github_environment: production
-      cdk_env_name: prod
-      role_arn: arn:aws:iam::977033859625:role/production-inkling-portal-gh
-      sync_corpus: release
+    secrets: inherit

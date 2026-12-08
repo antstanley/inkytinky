@@ -48,12 +48,20 @@ export class PortalStack extends Stack {
     });
 
     this.compute.bindDistribution(
-      this.cdn.distribution.distributionDomainName,
+      this.cdn.publicDomainName,
       this.cdn.distribution.distributionId,
       this.cdn.distributionArn,
       this.cdn.keyPairId,
     );
 
+    new CfnOutput(this, 'PublicDomainName', {
+      value: this.cdn.publicDomainName,
+      description: 'Public portal domain (custom domain when configured, else CloudFront domain)',
+    });
+    new CfnOutput(this, 'PublicUrl', {
+      value: `https://${this.cdn.publicDomainName}`,
+      description: 'Public HTTPS portal origin URL',
+    });
     new CfnOutput(this, 'DistributionDomainName', {
       value: this.cdn.distribution.distributionDomainName,
       description:

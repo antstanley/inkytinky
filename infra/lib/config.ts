@@ -20,6 +20,11 @@ export const SQS_MAX_RECEIVE_COUNT = 5;
 export const SHARD_RETIRED_EXPIRY_DAYS = 1;
 
 const NonEmptyStringSchema = v.pipe(v.string(), v.trim(), v.minLength(1));
+const DnsHostnameSchema = v.pipe(
+  NonEmptyStringSchema,
+  v.regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/),
+);
+const HostedZoneIdSchema = v.pipe(NonEmptyStringSchema, v.regex(/^Z[A-Z0-9]+$/));
 
 const PortalStackConfigSchema = v.strictObject({
   envName: v.optional(v.picklist(['dev', 'staging', 'prod']), 'dev'),
@@ -34,6 +39,9 @@ const PortalStackConfigSchema = v.strictObject({
     v.regex(/^arn:aws:secretsmanager:[a-z0-9-]+:\d{12}:secret:.+$/),
   ),
   originVerifyHeaderValue: NonEmptyStringSchema,
+  domainName: v.optional(DnsHostnameSchema),
+  hostedZoneId: v.optional(HostedZoneIdSchema),
+  hostedZoneName: v.optional(DnsHostnameSchema),
   signedUrlTtlSeconds: v.optional(
     v.pipe(
       v.number(),
@@ -87,6 +95,21 @@ export function parsePortalStackConfig(raw: unknown): PortalStackConfig {
   const cfg = parsed.output;
   if (!cfg.signingPublicKeyPem.includes('BEGIN PUBLIC KEY')) {
     throw new Error('signingPublicKeyPem must be an SPKI PEM-encoded RSA public key');
+  }
+  const domainFields = [cfg.domainName, cfg.hostedZoneId, cfg.hostedZoneName];
+  const presentDomainFields = domainFields.filter((f) => f !== undefined).length;
+  if (presentDomainFields !== 0 && presentDomainFields !== 3) {
+    throw new Error('domainName, hostedZoneId, and hostedZoneName must all be provided together');
+  }
+  if (
+    cfg.domainName !== undefined &&
+    cfg.hostedZoneName !== undefined &&
+    cfg.domainName !== cfg.hostedZoneName &&
+    !cfg.domainName.endsWith(`.${cfg.hostedZoneName}`)
+  ) {
+    throw new Error(
+      `domainName (${cfg.domainName}) must equal or be a subdomain of hostedZoneName (${cfg.hostedZoneName})`,
+    );
   }
   // AWS::CloudFront::PublicKey rejects EncodedKey values lacking a trailing LF newline.
   const normalizedPem = `${cfg.signingPublicKeyPem.replaceAll('\r\n', '\n').trim()}\n`;

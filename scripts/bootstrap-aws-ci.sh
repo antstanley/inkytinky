@@ -1,37 +1,76 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Idempotent one-time AWS + GitHub CI/CD bootstrap for staging and prod deployments.
+# Idempotent one-time AWS + GitHub CI/CD bootstrap for staging and production deployments.
 #
-# Provisions in the target AWS account/region:
+# All account, region, repository, and domain parameters are supplied via environment variables
+# (nothing is hardcoded in source):
+#   AWS_REGION        Required. Target AWS region (must be us-east-1 for CloudFront ACM certs).
+#   AWS_PROFILE       Optional. AWS CLI profile name (uses default credential chain if unset).
+#   GITHUB_REPO       Optional. owner/repo (defaults to current repo via `gh repo view`).
+#   HOSTED_ZONE_NAME  Optional. Root Route 53 DNS zone name (e.g. example.dev).
+#   HOSTED_ZONE_ID    Optional. Route 53 hosted zone ID (auto-discovered from HOSTED_ZONE_NAME).
+#   STAGING_DOMAIN    Optional. Custom staging hostname (defaults to staging.<HOSTED_ZONE_NAME>).
+#   PROD_DOMAIN       Optional. Custom production hostname (defaults to <HOSTED_ZONE_NAME>).
+#
+# Provisions:
 #   1. IAM GitHub OIDC provider (https://token.actions.githubusercontent.com)
 #   2. Per-environment Secrets Manager RSA-2048 PKCS#8 private key + X-Origin-Verify token
-#      (private key material NEVER leaves AWS Secrets Manager or local ephemeral memory)
 #   3. Per-environment OIDC IAM deploy roles scoped strictly to GitHub Environment subjects
-#   4. GitHub Environments (`staging`, `production`) populated with non-secret ARNs & public keys
+#   4. GitHub Environments (`staging`, `production`) secrets & non-secret configuration variables
 
-AWS_PROFILE_NAME="${AWS_PROFILE_NAME:-inky-playground}"
-AWS_REGION="${AWS_REGION:-us-east-1}"
-GITHUB_REPO="${GITHUB_REPO:-antstanley/inkling-research-graph}"
+if [[ -z "${AWS_REGION:-}" ]]; then
+  echo "error: AWS_REGION must be set (e.g. AWS_REGION=us-east-1)" >&2
+  exit 1
+fi
 
-ACCOUNT_ID="$(aws --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION" sts get-caller-identity --query Account --output text)"
+AWS_ARGS=(--region "$AWS_REGION")
+if [[ -n "${AWS_PROFILE:-}" ]]; then
+  AWS_ARGS=(--profile "$AWS_PROFILE" --region "$AWS_REGION")
+fi
+
+GITHUB_REPO="${GITHUB_REPO:-$(gh repo view --json nameWithOwner --jq .nameWithOwner)}"
+ACCOUNT_ID="$(aws "${AWS_ARGS[@]}" sts get-caller-identity --query Account --output text)"
 OIDC_SUB_PREFIX="$(gh api "repos/${GITHUB_REPO}/actions/oidc/customization/sub" --jq '.sub_claim_prefix // empty')"
 if [[ -z "$OIDC_SUB_PREFIX" ]]; then
   OIDC_SUB_PREFIX="repo:${GITHUB_REPO}"
 fi
-echo "Bootstrapping Inkling Research Portal CI/CD in AWS account $ACCOUNT_ID ($AWS_REGION) for $GITHUB_REPO"
-echo "Using GitHub OIDC subject prefix: $OIDC_SUB_PREFIX"
+
+HOSTED_ZONE_NAME="${HOSTED_ZONE_NAME:-}"
+HOSTED_ZONE_ID="${HOSTED_ZONE_ID:-}"
+STAGING_DOMAIN="${STAGING_DOMAIN:-}"
+PROD_DOMAIN="${PROD_DOMAIN:-}"
+
+if [[ -n "$HOSTED_ZONE_NAME" ]]; then
+  HOSTED_ZONE_NAME="${HOSTED_ZONE_NAME%.}"
+  if [[ -z "$HOSTED_ZONE_ID" ]]; then
+    RAW_ZONE_ID="$(aws "${AWS_ARGS[@]}" route53 list-hosted-zones-by-name \
+      --dns-name "${HOSTED_ZONE_NAME}." \
+      --query "HostedZones[?Name=='${HOSTED_ZONE_NAME}.'].Id | [0]" \
+      --output text)"
+    if [[ -z "$RAW_ZONE_ID" || "$RAW_ZONE_ID" == "None" ]]; then
+      echo "error: could not find Route 53 hosted zone for ${HOSTED_ZONE_NAME}" >&2
+      exit 1
+    fi
+    HOSTED_ZONE_ID="${RAW_ZONE_ID#/hostedzone/}"
+  fi
+  STAGING_DOMAIN="${STAGING_DOMAIN:-staging.${HOSTED_ZONE_NAME}}"
+  PROD_DOMAIN="${PROD_DOMAIN:-${HOSTED_ZONE_NAME}}"
+fi
+
+echo "Bootstrapping InkyTinky CI/CD in region ${AWS_REGION} for ${GITHUB_REPO}"
+echo "Using GitHub OIDC subject prefix: ${OIDC_SUB_PREFIX}"
 
 # 1. Ensure GitHub OIDC identity provider exists.
 OIDC_ARN="arn:aws:iam::${ACCOUNT_ID}:oidc-provider/token.actions.githubusercontent.com"
-if ! aws --profile "$AWS_PROFILE_NAME" iam get-open-id-connect-provider --open-id-connect-provider-arn "$OIDC_ARN" >/dev/null 2>&1; then
+if ! aws "${AWS_ARGS[@]}" iam get-open-id-connect-provider --open-id-connect-provider-arn "$OIDC_ARN" >/dev/null 2>&1; then
   echo "Creating GitHub OIDC provider in IAM ..."
-  aws --profile "$AWS_PROFILE_NAME" iam create-open-id-connect-provider \
+  aws "${AWS_ARGS[@]}" iam create-open-id-connect-provider \
     --url "https://token.actions.githubusercontent.com" \
     --client-id-list "sts.amazonaws.com" \
     --thumbprint-list "6938fd4d98bab03faadb97b34396831e3780aea1" "1c58a3a8518e8759bf075b76b750d4f2df264fcd" >/dev/null
 else
-  echo "GitHub OIDC provider already exists: $OIDC_ARN"
+  echo "GitHub OIDC provider already exists."
 fi
 
 TMP_DIR="$(mktemp -d)"
@@ -44,29 +83,31 @@ trap cleanup EXIT INT TERM
 ensure_env() {
   local gh_env="$1"
   local cdk_env="$2"
+  local site_domain="${3:-}"
   local role_name="${gh_env}-inkling-portal-gh"
+  local role_arn="arn:aws:iam::${ACCOUNT_ID}:role/${role_name}"
   local signing_secret_name="inkling-portal/${cdk_env}/signing-private-key"
   local origin_secret_name="inkling-portal/${cdk_env}/origin-verify-token"
 
-  echo "=== Configuring environment: GitHub='$gh_env' / CDK='$cdk_env' ==="
+  echo "=== Configuring environment: GitHub='${gh_env}' / CDK='${cdk_env}' ==="
 
   # 2a. RSA-2048 PKCS#8 signing private key in Secrets Manager + derived SPKI public key PEM.
   local priv_pem="$TMP_DIR/${cdk_env}-private.pem"
   local pub_pem="$TMP_DIR/${cdk_env}-public.pem"
 
-  if aws --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION" secretsmanager describe-secret \
+  if aws "${AWS_ARGS[@]}" secretsmanager describe-secret \
     --secret-id "$signing_secret_name" >/dev/null 2>&1; then
-    echo "Signing secret exists ($signing_secret_name); deriving SPKI public key ..."
-    aws --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION" secretsmanager get-secret-value \
+    echo "Signing secret exists (${signing_secret_name}); deriving SPKI public key ..."
+    aws "${AWS_ARGS[@]}" secretsmanager get-secret-value \
       --secret-id "$signing_secret_name" --query SecretString --output text > "$priv_pem"
     chmod 600 "$priv_pem"
     openssl pkey -in "$priv_pem" -pubout -out "$pub_pem" 2>/dev/null
   else
-    echo "Generating new RSA-2048 PKCS#8 keypair -> Secrets Manager ($signing_secret_name) ..."
+    echo "Generating new RSA-2048 PKCS#8 keypair -> Secrets Manager (${signing_secret_name}) ..."
     openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$priv_pem" 2>/dev/null
     chmod 600 "$priv_pem"
     openssl pkey -in "$priv_pem" -pubout -out "$pub_pem" 2>/dev/null
-    aws --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION" secretsmanager create-secret \
+    aws "${AWS_ARGS[@]}" secretsmanager create-secret \
       --name "$signing_secret_name" \
       --description "CloudFront /corpus/* RSA-2048 PKCS#8 signing private key (${cdk_env})" \
       --secret-string "file://${priv_pem}" >/dev/null
@@ -74,27 +115,27 @@ ensure_env() {
   rm -f "$priv_pem"
 
   local signing_secret_arn
-  signing_secret_arn="$(aws --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION" secretsmanager describe-secret \
+  signing_secret_arn="$(aws "${AWS_ARGS[@]}" secretsmanager describe-secret \
     --secret-id "$signing_secret_name" --query ARN --output text)"
 
   # 2b. High-entropy X-Origin-Verify shared token in Secrets Manager.
-  if ! aws --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION" secretsmanager describe-secret \
+  if ! aws "${AWS_ARGS[@]}" secretsmanager describe-secret \
     --secret-id "$origin_secret_name" >/dev/null 2>&1; then
-    echo "Generating new X-Origin-Verify token -> Secrets Manager ($origin_secret_name) ..."
+    echo "Generating new X-Origin-Verify token -> Secrets Manager (${origin_secret_name}) ..."
     local origin_token_file="$TMP_DIR/${cdk_env}-origin.txt"
     openssl rand -hex 32 | tr -d '\n' > "$origin_token_file"
     chmod 600 "$origin_token_file"
-    aws --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION" secretsmanager create-secret \
+    aws "${AWS_ARGS[@]}" secretsmanager create-secret \
       --name "$origin_secret_name" \
       --description "CloudFront -> API Gateway X-Origin-Verify shared secret (${cdk_env})" \
       --secret-string "file://${origin_token_file}" >/dev/null
     rm -f "$origin_token_file"
   else
-    echo "Origin verify secret exists ($origin_secret_name)"
+    echo "Origin verify secret exists (${origin_secret_name})"
   fi
 
   local origin_secret_arn
-  origin_secret_arn="$(aws --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION" secretsmanager describe-secret \
+  origin_secret_arn="$(aws "${AWS_ARGS[@]}" secretsmanager describe-secret \
     --secret-id "$origin_secret_name" --query ARN --output text)"
 
   # 3. Environment-scoped GitHub OIDC IAM role.
@@ -120,15 +161,15 @@ ensure_env() {
 }
 EOF
 
-  if ! aws --profile "$AWS_PROFILE_NAME" iam get-role --role-name "$role_name" >/dev/null 2>&1; then
-    echo "Creating IAM OIDC role $role_name ..."
-    aws --profile "$AWS_PROFILE_NAME" iam create-role \
+  if ! aws "${AWS_ARGS[@]}" iam get-role --role-name "$role_name" >/dev/null 2>&1; then
+    echo "Creating IAM OIDC role ${role_name} ..."
+    aws "${AWS_ARGS[@]}" iam create-role \
       --role-name "$role_name" \
-      --description "GitHub Actions OIDC deploy role for Inkling Research Portal (${cdk_env})" \
+      --description "GitHub Actions OIDC deploy role for InkyTinky portal (${cdk_env})" \
       --assume-role-policy-document "file://${trust_policy}" >/dev/null
   else
-    echo "Updating trust policy on existing IAM role $role_name ..."
-    aws --profile "$AWS_PROFILE_NAME" iam update-assume-role-policy \
+    echo "Updating trust policy on existing IAM role ${role_name} ..."
+    aws "${AWS_ARGS[@]}" iam update-assume-role-policy \
       --role-name "$role_name" \
       --policy-document "file://${trust_policy}" >/dev/null
   fi
@@ -195,25 +236,34 @@ EOF
 }
 EOF
 
-  aws --profile "$AWS_PROFILE_NAME" iam put-role-policy \
+  aws "${AWS_ARGS[@]}" iam put-role-policy \
     --role-name "$role_name" \
     --policy-name "inkling-portal-ci-deploy-${cdk_env}" \
     --policy-document "file://${deploy_policy}" >/dev/null
 
-  # 4. Provision GitHub Environment and non-secret deployment variables.
-  echo "Configuring GitHub environment '$gh_env' variables ..."
+  # 4. Provision GitHub Environment secrets & configuration variables.
+  echo "Configuring GitHub environment '${gh_env}' secrets and variables ..."
   gh api --method PUT "repos/${GITHUB_REPO}/environments/${gh_env}" >/dev/null
-  gh variable set SIGNING_KEY_SECRET_ARN --repo "$GITHUB_REPO" --env "$gh_env" --body "$signing_secret_arn"
-  gh variable set ORIGIN_VERIFY_SECRET_ARN --repo "$GITHUB_REPO" --env "$gh_env" --body "$origin_secret_arn"
+
+  gh secret set AWS_ACCOUNT_ID --repo "$GITHUB_REPO" --env "$gh_env" --body "$ACCOUNT_ID"
+  gh secret set AWS_ROLE_ARN --repo "$GITHUB_REPO" --env "$gh_env" --body "$role_arn"
+  gh secret set SIGNING_KEY_SECRET_ARN --repo "$GITHUB_REPO" --env "$gh_env" --body "$signing_secret_arn"
+  gh secret set ORIGIN_VERIFY_SECRET_ARN --repo "$GITHUB_REPO" --env "$gh_env" --body "$origin_secret_arn"
+
+  gh variable set AWS_REGION --repo "$GITHUB_REPO" --env "$gh_env" --body "$AWS_REGION"
+  gh variable set CDK_ENV_NAME --repo "$GITHUB_REPO" --env "$gh_env" --body "$cdk_env"
   gh variable set CLOUDFRONT_SIGNING_PUBLIC_KEY_PEM --repo "$GITHUB_REPO" --env "$gh_env" < "$pub_pem"
 
-  echo "  Role ARN: arn:aws:iam::${ACCOUNT_ID}:role/${role_name}"
-  echo "  Signing secret ARN: $signing_secret_arn"
-  echo "  Origin verify secret ARN: $origin_secret_arn"
+  if [[ -n "$site_domain" && -n "$HOSTED_ZONE_ID" && -n "$HOSTED_ZONE_NAME" ]]; then
+    gh secret set HOSTED_ZONE_ID --repo "$GITHUB_REPO" --env "$gh_env" --body "$HOSTED_ZONE_ID"
+    gh variable set SITE_DOMAIN --repo "$GITHUB_REPO" --env "$gh_env" --body "$site_domain"
+    gh variable set HOSTED_ZONE_NAME --repo "$GITHUB_REPO" --env "$gh_env" --body "$HOSTED_ZONE_NAME"
+    echo "  Custom domain configured: https://${site_domain}"
+  fi
 }
 
-ensure_env "staging" "staging"
-ensure_env "production" "prod"
+ensure_env "staging" "staging" "$STAGING_DOMAIN"
+ensure_env "production" "prod" "$PROD_DOMAIN"
 
 echo "Ensuring GitHub Actions is allowed to create release PRs ..."
 gh api --method PUT "repos/${GITHUB_REPO}/actions/permissions/workflow" \

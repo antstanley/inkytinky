@@ -2,6 +2,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Duration, Fn, Stack } from 'aws-cdk-lib';
 import type { HttpApi } from 'aws-cdk-lib/aws-apigatewayv2';
+import { Certificate, CertificateValidation } from 'aws-cdk-lib/aws-certificatemanager';
 import {
   AllowedMethods,
   type BehaviorOptions,
@@ -25,6 +26,8 @@ import {
 import { HttpOrigin, S3BucketOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
 import type { IOrigin } from 'aws-cdk-lib/aws-cloudfront';
 import { Effect, PolicyStatement, ServicePrincipal } from 'aws-cdk-lib/aws-iam';
+import { AaaaRecord, ARecord, HostedZone, RecordTarget } from 'aws-cdk-lib/aws-route53';
+import { CloudFrontTarget } from 'aws-cdk-lib/aws-route53-targets';
 import type { Bucket, IBucket } from 'aws-cdk-lib/aws-s3';
 import { Construct } from 'constructs';
 
@@ -52,6 +55,8 @@ export class CdnConstruct extends Construct {
   public readonly keyPairId: string;
   /** Full ARN of the CloudFront distribution for scoped IAM policies. */
   public readonly distributionArn: string;
+  /** Public HTTPS hostname serving the portal (custom domain when configured, else CloudFront domain). */
+  public readonly publicDomainName: string;
 
   constructor(scope: Construct, id: string, props: CdnConstructProps) {
     super(scope, id);
@@ -84,12 +89,34 @@ export class CdnConstruct extends Construct {
       },
     });
 
+    const hostedZone =
+      config.hostedZoneId !== undefined && config.hostedZoneName !== undefined
+        ? HostedZone.fromHostedZoneAttributes(this, 'SiteHostedZone', {
+            hostedZoneId: config.hostedZoneId,
+            zoneName: config.hostedZoneName,
+          })
+        : undefined;
+
+    const certificate =
+      config.domainName !== undefined && hostedZone !== undefined
+        ? new Certificate(this, 'SiteCertificate', {
+            domainName: config.domainName,
+            validation: CertificateValidation.fromDns(hostedZone),
+          })
+        : undefined;
+
     // Zero distribution-wide `errorResponses`: honest 403/404 preserved for /api, /index, /corpus.
     this.distribution = new Distribution(this, 'PortalDistribution', {
       comment: `Inkling Research Portal single distribution (${config.envName})`,
       httpVersion: HttpVersion.HTTP2_AND_3,
       minimumProtocolVersion: SecurityPolicyProtocol.TLS_V1_2_2021,
       defaultRootObject: 'index.html',
+      ...(config.domainName !== undefined && certificate !== undefined
+        ? {
+            domainNames: [config.domainName],
+            certificate,
+          }
+        : {}),
       defaultBehavior: {
         origin: webOrigin,
         viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
@@ -114,7 +141,28 @@ export class CdnConstruct extends Construct {
     });
 
     this.distributionArn = formatDistributionArn(this, this.distribution.distributionId);
+    this.publicDomainName = config.domainName ?? this.distribution.distributionDomainName;
     denyCloudFrontIndexState(corpusDataBucket);
+
+    if (
+      config.domainName !== undefined &&
+      config.hostedZoneName !== undefined &&
+      hostedZone !== undefined
+    ) {
+      const recordName =
+        config.domainName === config.hostedZoneName ? undefined : config.domainName;
+      const target = RecordTarget.fromAlias(new CloudFrontTarget(this.distribution));
+      new ARecord(this, 'SiteAliasRecordA', {
+        zone: hostedZone,
+        ...(recordName !== undefined ? { recordName } : {}),
+        target,
+      });
+      new AaaaRecord(this, 'SiteAliasRecordAAAA', {
+        zone: hostedZone,
+        ...(recordName !== undefined ? { recordName } : {}),
+        target,
+      });
+    }
   }
 }
 

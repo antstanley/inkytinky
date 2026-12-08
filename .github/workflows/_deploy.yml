@@ -7,23 +7,10 @@ on:
         description: GitHub Environment name (staging or production)
         required: true
         type: string
-      cdk_env_name:
-        description: CDK PortalStack envName (staging or prod)
-        required: true
-        type: string
-      role_arn:
-        description: AWS IAM OIDC role ARN to assume
-        required: true
-        type: string
-      sync_corpus:
-        description: Corpus sync mode (auto, release, true, false)
-        required: false
-        default: auto
-        type: string
     outputs:
-      distribution_url:
-        description: Deployed CloudFront HTTPS origin URL
-        value: ${{ jobs.deploy.outputs.distribution_url }}
+      public_url:
+        description: Deployed HTTPS portal origin URL
+        value: ${{ jobs.deploy.outputs.public_url }}
 
 permissions:
   id-token: write
@@ -35,19 +22,12 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: ${{ inputs.github_environment }}
-      url: ${{ steps.cdk_outputs.outputs.distribution_url }}
+      url: ${{ steps.cdk_outputs.outputs.public_url }}
     outputs:
-      distribution_url: ${{ steps.cdk_outputs.outputs.distribution_url }}
-    env:
-      AWS_ACCOUNT_ID: '977033859625'
-      AWS_REGION: us-east-1
-      CDK_ENV_NAME: ${{ inputs.cdk_env_name }}
-      SYNC_CORPUS_MODE: ${{ inputs.sync_corpus }}
+      public_url: ${{ steps.cdk_outputs.outputs.public_url }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
-        with:
-          fetch-depth: 0
 
       - name: Setup Rust toolchain (arm64 Linux Lambda target)
         uses: dtolnay/rust-toolchain@stable
@@ -92,40 +72,62 @@ jobs:
           pnpm --filter web exec svelte-kit sync
           pnpm --filter web build
 
+      - name: Validate deployment secrets and environment variables
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          CDK_ENV_NAME: ${{ vars.CDK_ENV_NAME }}
+          SIGNING_KEY_SECRET_ARN: ${{ secrets.SIGNING_KEY_SECRET_ARN }}
+          ORIGIN_VERIFY_SECRET_ARN: ${{ secrets.ORIGIN_VERIFY_SECRET_ARN }}
+          CLOUDFRONT_SIGNING_PUBLIC_KEY_PEM: ${{ vars.CLOUDFRONT_SIGNING_PUBLIC_KEY_PEM }}
+        run: |
+          for name in AWS_ACCOUNT_ID AWS_ROLE_ARN AWS_REGION CDK_ENV_NAME SIGNING_KEY_SECRET_ARN ORIGIN_VERIFY_SECRET_ARN CLOUDFRONT_SIGNING_PUBLIC_KEY_PEM; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing required GitHub environment secret or variable: $name"
+              exit 1
+            fi
+          done
+
       - name: Configure AWS credentials via GitHub OIDC
         uses: aws-actions/configure-aws-credentials@v6.3.2
         with:
-          role-to-assume: ${{ inputs.role_arn }}
-          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
 
       - name: Deploy AWS CDK PortalStack
         env:
-          SIGNING_KEY_SECRET_ARN: ${{ vars.SIGNING_KEY_SECRET_ARN }}
-          ORIGIN_VERIFY_SECRET_ARN: ${{ vars.ORIGIN_VERIFY_SECRET_ARN }}
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          CDK_ENV_NAME: ${{ vars.CDK_ENV_NAME }}
+          SIGNING_KEY_SECRET_ARN: ${{ secrets.SIGNING_KEY_SECRET_ARN }}
+          ORIGIN_VERIFY_SECRET_ARN: ${{ secrets.ORIGIN_VERIFY_SECRET_ARN }}
           CLOUDFRONT_SIGNING_PUBLIC_KEY_PEM: ${{ vars.CLOUDFRONT_SIGNING_PUBLIC_KEY_PEM }}
+          SITE_DOMAIN: ${{ vars.SITE_DOMAIN }}
+          HOSTED_ZONE_ID: ${{ secrets.HOSTED_ZONE_ID }}
+          HOSTED_ZONE_NAME: ${{ vars.HOSTED_ZONE_NAME }}
+          API_LAMBDA_CODE_DIR: ../target/lambda/api-lambda
+          INDEXER_LAMBDA_CODE_DIR: ../target/lambda/indexer-lambda
         run: |
           pnpm --filter infra exec cdk deploy "InklingPortalStack-${CDK_ENV_NAME}" \
             --require-approval never \
-            --outputs-file cdk-outputs.json \
-            -c "envName=${CDK_ENV_NAME}" \
-            -c "account=${AWS_ACCOUNT_ID}" \
-            -c "region=${AWS_REGION}" \
-            -c "signingKeySecretArn=${SIGNING_KEY_SECRET_ARN}" \
-            -c "originVerifySecretArn=${ORIGIN_VERIFY_SECRET_ARN}" \
-            -c "apiLambdaCodeDir=../target/lambda/api-lambda" \
-            -c "indexerLambdaCodeDir=../target/lambda/indexer-lambda"
+            --outputs-file cdk-outputs.json
 
       - name: Read CDK stack outputs
         id: cdk_outputs
+        env:
+          CDK_ENV_NAME: ${{ vars.CDK_ENV_NAME }}
         run: |
           python3 - "infra/cdk-outputs.json" "InklingPortalStack-${CDK_ENV_NAME}" <<'PY' >> "$GITHUB_OUTPUT"
           import json, sys
           with open(sys.argv[1], "r", encoding="utf-8") as fh:
               data = json.load(fh)
           stack = data[sys.argv[2]]
-          domain = stack["DistributionDomainName"]
-          print(f"distribution_domain={domain}")
-          print(f"distribution_url=https://{domain}")
+          public_domain = stack.get("PublicDomainName", stack["DistributionDomainName"])
+          public_url = stack.get("PublicUrl", f"https://{public_domain}")
+          print(f"public_domain={public_domain}")
+          print(f"public_url={public_url}")
+          print(f"distribution_domain={stack['DistributionDomainName']}")
           print(f"distribution_id={stack['DistributionId']}")
           print(f"web_bucket={stack['WebAssetsBucketName']}")
           print(f"corpus_bucket={stack['CorpusDataBucketName']}")
@@ -138,23 +140,25 @@ jobs:
             "${{ steps.cdk_outputs.outputs.web_bucket }}" \
             "${{ steps.cdk_outputs.outputs.distribution_id }}"
 
-      - name: Sync corpus & ensure sharded search index is published
-        run: |
-          ./scripts/deploy-corpus-ci.sh \
-            "${{ steps.cdk_outputs.outputs.corpus_bucket }}" \
-            "${{ steps.cdk_outputs.outputs.indexer_function }}" \
-            "${SYNC_CORPUS_MODE}"
+      # Corpus sync is intentionally decoupled from portal deploys for now;
+      # run `./scripts/sync-corpus.sh` / `./scripts/deploy-corpus-ci.sh` once the
+      # external corpus repository hookup is enabled.
 
       - name: Run live CloudFront & API smoke verification
+        env:
+          ALLOW_UNPOPULATED_CORPUS: 'true'
         run: |
-          ./scripts/smoke-aws.sh "${{ steps.cdk_outputs.outputs.distribution_url }}"
+          ./scripts/smoke-aws.sh "${{ steps.cdk_outputs.outputs.public_url }}"
 
       - name: Publish deployment summary
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          CDK_ENV_NAME: ${{ vars.CDK_ENV_NAME }}
         run: |
           {
-            echo "### Deployed Inkling Research Portal (\`${CDK_ENV_NAME}\`)"
-            echo "- **URL:** ${{ steps.cdk_outputs.outputs.distribution_url }}"
-            echo "- **Account / Region:** \`${AWS_ACCOUNT_ID}\` / \`${AWS_REGION}\`"
+            echo "### Deployed InkyTinky Portal (\`${CDK_ENV_NAME}\`)"
+            echo "- **URL:** ${{ steps.cdk_outputs.outputs.public_url }}"
+            echo "- **Region:** \`${AWS_REGION}\`"
             echo "- **Stack:** \`InklingPortalStack-${CDK_ENV_NAME}\`"
             echo "- **Distribution ID:** \`${{ steps.cdk_outputs.outputs.distribution_id }}\`"
           } >> "$GITHUB_STEP_SUMMARY"

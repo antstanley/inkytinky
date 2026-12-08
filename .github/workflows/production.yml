@@ -1,22 +1,12 @@
 name: Deploy production
 
-# Deploy production into inky-playground (977033859625, us-east-1) when a GitHub Release
+# Deploy production using GitHub Environment secrets & variables when a GitHub Release
 # is published manually (or via workflow_dispatch). Automated Changesets releases chain
 # directly into `_deploy.yml` from `release.yml`.
 on:
   release:
     types: [published]
   workflow_dispatch:
-    inputs:
-      sync_corpus:
-        description: Corpus sync mode
-        required: false
-        default: release
-        type: choice
-        options:
-          - release
-          - 'true'
-          - 'false'
 
 # Queue production deploys instead of cancelling mid-CloudFormation update.
 concurrency:
@@ -32,6 +22,4 @@ jobs:
     uses: ./.github/workflows/_deploy.yml
     with:
       github_environment: production
-      cdk_env_name: prod
-      role_arn: arn:aws:iam::977033859625:role/production-inkling-portal-gh
-      sync_corpus: ${{ inputs.sync_corpus || 'release' }}
+    secrets: inherit
