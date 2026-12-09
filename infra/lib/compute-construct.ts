@@ -141,10 +141,11 @@ function grantApiLeastPrivilege(
       actions: ['s3:ListBucket'],
       resources: [corpusDataBucket.bucketArn],
       conditions: {
-        // StringLikeIfExists keeps ListBucket scoped to `corpus/*` while allowing S3's
-        // internal ListBucket check during HeadObject/GetObject to return honest 404s.
+        // StringLikeIfExists keeps ListBucket scoped to `corpus/*` and `index/*` while allowing
+        // S3's internal ListBucket check during HeadObject/GetObject to return honest 404s
+        // (so an unpopulated bucket yields 503 index_not_ready on index/manifest.osnm, not 403/502).
         StringLikeIfExists: {
-          's3:prefix': ['corpus/*'],
+          's3:prefix': ['corpus/*', 'index/*'],
         },
       },
     }),

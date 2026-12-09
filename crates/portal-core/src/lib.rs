@@ -93,11 +93,28 @@ impl CoreError {
         }
     }
 
-    /// Converts this domain error into a canonical `ErrorEnvelope`.
+    /// Converts this domain error into a canonical public `ErrorEnvelope`.
+    ///
+    /// Server-side and upstream dependency failure variants emit fixed sanitized public messages so
+    /// internal AWS SDK, S3, IAM, or Secrets Manager diagnostics stay strictly in server logs
+    /// (`Display` / `tracing`) rather than public HTTP responses.
     #[must_use]
     pub fn to_envelope(&self) -> ErrorEnvelope {
         let code = self.code();
-        let envelope = ErrorEnvelope::new(code, self.to_string());
+        let public_message = match self {
+            Self::InvalidRequest { .. }
+            | Self::InvalidPath { .. }
+            | Self::NotFound { .. }
+            | Self::Forbidden { .. }
+            | Self::IndexNotReady { .. } => self.to_string(),
+            Self::Conflict { .. } => "request conflict; retry shortly".to_owned(),
+            Self::RateLimited { .. } => {
+                "upstream service temporarily throttled; retry shortly".to_owned()
+            }
+            Self::Upstream { .. } => "upstream service unavailable".to_owned(),
+            Self::Internal { .. } => "internal server error".to_owned(),
+        };
+        let envelope = ErrorEnvelope::new(code, public_message);
         assert_eq!(envelope.code, code);
         assert_ne!(envelope.message.trim(), "");
         envelope

@@ -15,7 +15,7 @@ use portal_types::{
     VersionHint,
 };
 use serde::Serialize;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 const ORIGIN_VERIFY_HEADER: &str = "x-origin-verify";
 const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
@@ -62,7 +62,17 @@ where
         let method = req.method().clone();
         let path = req.uri().path().to_owned();
         if let Err(err) = self.verify_origin_header(req).await {
-            warn!(request_id = %request_id, path = %path, "rejected request failing X-Origin-Verify");
+            if matches!(err, CoreError::Forbidden { .. }) {
+                warn!(request_id = %request_id, path = %path, "rejected request failing X-Origin-Verify");
+            } else {
+                error!(
+                    request_id = %request_id,
+                    path = %path,
+                    code = %err.code().as_str(),
+                    error = %err,
+                    "origin verification dependency failed"
+                );
+            }
             return error_response(&err.to_envelope(), request_id);
         }
 
@@ -135,7 +145,7 @@ where
         }
         match self.status.get_status().await {
             Ok(status) => json_response(StatusCode::OK, &status),
-            Err(err) => error_response(&err.to_envelope(), request_id),
+            Err(err) => core_error_response(&err, request_id, method, "/api/v1/index/status"),
         }
     }
 
@@ -155,11 +165,20 @@ where
     async fn handle_presign_get(&self, req: &Request, request_id: &str) -> Response<Body> {
         let parsed = match parse_presign_query(req.uri().query()) {
             Ok(p) => p,
-            Err(err) => return error_response(&err.to_envelope(), request_id),
+            Err(err) => {
+                return core_error_response(
+                    &err,
+                    request_id,
+                    &Method::GET,
+                    "/api/v1/documents/presign",
+                );
+            }
         };
         match self.presign.presign_one(&parsed).await {
             Ok(resp) => json_response(StatusCode::OK, &resp),
-            Err(err) => error_response(&err.to_envelope(), request_id),
+            Err(err) => {
+                core_error_response(&err, request_id, &Method::GET, "/api/v1/documents/presign")
+            }
         }
     }
 
@@ -185,7 +204,9 @@ where
         };
         match self.presign.presign_batch(&batch_req).await {
             Ok(resp) => json_response(StatusCode::OK, &resp),
-            Err(err) => error_response(&err.to_envelope(), request_id),
+            Err(err) => {
+                core_error_response(&err, request_id, &Method::POST, "/api/v1/documents/presign")
+            }
         }
     }
 }
@@ -268,6 +289,42 @@ fn method_not_allowed(method: &Method, request_id: &str) -> Response<Body> {
         format!("HTTP method {method} not allowed on this route"),
     );
     error_response(&env, request_id)
+}
+
+fn core_error_response(
+    err: &CoreError,
+    request_id: &str,
+    method: &Method,
+    path: &str,
+) -> Response<Body> {
+    match err {
+        CoreError::Upstream { .. } | CoreError::Internal { .. } => {
+            error!(
+                request_id = %request_id,
+                method = %method,
+                path = %path,
+                code = %err.code().as_str(),
+                error = %err,
+                "portal API request failed with server or upstream error"
+            );
+        }
+        CoreError::RateLimited { .. } | CoreError::Conflict { .. } => {
+            warn!(
+                request_id = %request_id,
+                method = %method,
+                path = %path,
+                code = %err.code().as_str(),
+                error = %err,
+                "portal API request failed with transient upstream condition"
+            );
+        }
+        CoreError::InvalidRequest { .. }
+        | CoreError::InvalidPath { .. }
+        | CoreError::NotFound { .. }
+        | CoreError::Forbidden { .. }
+        | CoreError::IndexNotReady { .. } => {}
+    }
+    error_response(&err.to_envelope(), request_id)
 }
 
 fn error_response(envelope: &ErrorEnvelope, request_id: &str) -> Response<Body> {
