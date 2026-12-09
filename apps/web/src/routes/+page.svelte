@@ -19,7 +19,7 @@
 </script>
 
 <svelte:head>
-  <title>Inkling Research Graph — OKF v0.2 Research Portal</title>
+  <title>inkytinky — OKF v0.2 Research Portal</title>
 </svelte:head>
 
 <div class="home-stack">

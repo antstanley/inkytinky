@@ -242,6 +242,8 @@ describe('spa-rewrite.js CloudFront Function', () => {
     expect(runRewrite('/search')).toBe('/index.html');
     expect(runRewrite('/status')).toBe('/index.html');
     expect(runRewrite('/doc/notes/article/inkling-ikv.md')).toBe('/index.html');
+    expect(runRewrite('/graph')).toBe('/index.html');
+    expect(runRewrite('/graph/notes/article/inkling-ikv.md')).toBe('/index.html');
     expect(runRewrite('/relations/notes/papers/mooncake.md')).toBe('/index.html');
   });
 

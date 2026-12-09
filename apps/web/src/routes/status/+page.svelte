@@ -2,6 +2,8 @@
   import type { DiagnosticsResult } from 'okf-search-wasm';
   import { onMount } from 'svelte';
   import { getHealth } from '#lib/api/client.ts';
+  import { MASCOT_CALIBRATION_ALT, MASCOT_CALIBRATION_L2A } from '#lib/banner/calibration.ts';
+  import MascotArt from '#lib/components/MascotArt.svelte';
   import { documentLoader } from '#lib/markdown/loader.ts';
   import { searchClient } from '#lib/search/client.svelte.ts';
   import type { HealthResponse } from '#lib/schemas.ts';
@@ -89,26 +91,40 @@
 </script>
 
 <svelte:head>
-  <title>Index Status & Diagnostics · Inkling Research Graph</title>
+  <title>Index Status & Diagnostics · inkytinky</title>
 </svelte:head>
 
 <div class="status-page">
   <header class="status-header">
-    <div>
-      <h1>Index status &amp; diagnostics</h1>
-      <p class="subtitle">
-        Live telemetry from the local <code>okf-search-wasm</code> Web Worker and
-        <code>/api/v1/index/status</code>.
-      </p>
+    <div class="status-copy">
+      <div>
+        <p class="status-eyebrow">
+          <span aria-hidden="true">├─ </span>WORKER &amp; CORPUS TELEMETRY
+        </p>
+        <h1>Index status &amp; diagnostics</h1>
+        <p class="subtitle">
+          Live telemetry from the local <code>okf-search-wasm</code> Web Worker and
+          <code>/api/v1/index/status</code>.
+        </p>
+      </div>
+
+      <div class="header-actions">
+        <button type="button" class="action-btn" disabled={checking} onclick={refreshRemoteStatus}>
+          {checking ? 'Checking…' : 'Check for index updates'}
+        </button>
+        <button type="button" class="action-btn" disabled={reloading} onclick={handleReloadIndex}>
+          {reloading ? 'Reloading…' : 'Reload index'}
+        </button>
+      </div>
     </div>
 
-    <div class="header-actions">
-      <button type="button" class="action-btn" disabled={checking} onclick={refreshRemoteStatus}>
-        {checking ? 'Checking…' : 'Check for index updates'}
-      </button>
-      <button type="button" class="action-btn" disabled={reloading} onclick={handleReloadIndex}>
-        {reloading ? 'Reloading…' : 'Reload index'}
-      </button>
+    <div class="status-art">
+      <MascotArt
+        art={MASCOT_CALIBRATION_L2A}
+        alt={MASCOT_CALIBRATION_ALT}
+        variant="compact"
+        caption="SELF-CALIBRATION · DIAGNOSTICS"
+      />
     </div>
   </header>
 
@@ -295,11 +311,33 @@
   }
 
   .status-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 300px;
+    background-color: var(--surface-banner);
+    border: 1px solid var(--border-subtle);
+    border-top: 2px solid var(--accent-primary);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+  }
+
+  .status-copy {
     display: flex;
-    flex-wrap: wrap;
+    flex-direction: column;
     justify-content: space-between;
-    align-items: flex-end;
-    gap: 14px 20px;
+    gap: 18px;
+    padding: 24px 28px;
+    min-width: 0;
+  }
+
+  .status-eyebrow {
+    margin: 0 0 8px;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 500;
+    line-height: 1.2;
+    letter-spacing: 0.11em;
+    text-transform: uppercase;
+    color: var(--accent-primary);
   }
 
   .status-header h1 {
@@ -308,9 +346,16 @@
   }
 
   .subtitle {
-    margin: 6px 0 0;
+    margin: 8px 0 0;
+    max-width: 58ch;
     color: var(--ink-secondary);
     font-size: 0.92rem;
+  }
+
+  .status-art {
+    display: flex;
+    border-left: 1px solid var(--border-subtle);
+    overflow: hidden;
   }
 
   .header-actions {
@@ -408,6 +453,19 @@
   }
 
   @media (max-width: 900px) {
+    .status-header {
+      grid-template-columns: 1fr;
+    }
+
+    .status-copy {
+      padding: 20px;
+    }
+
+    .status-art {
+      border-left: 0;
+      border-top: 1px solid var(--border-subtle);
+    }
+
     .telemetry-grid {
       grid-template-columns: 1fr;
     }

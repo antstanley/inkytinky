@@ -3,8 +3,13 @@ import axe from 'axe-core';
 import { mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { page } from 'vite-plus/test/browser';
+import { MASCOT_CALIBRATION_ALT, MASCOT_CALIBRATION_L2A } from '#lib/banner/calibration.ts';
+import { MASCOT_VISOR_ALT, MASCOT_VISOR_L2A } from '#lib/banner/visor.ts';
+import DependencyGraphSidebar from '#lib/components/DependencyGraphSidebar.svelte';
 import InklingBanner from '#lib/components/InklingBanner.svelte';
+import MascotArt from '#lib/components/MascotArt.svelte';
 import ProvenanceCard from '#lib/components/ProvenanceCard.svelte';
+import type { DependencyGraph, GraphDirection } from '#lib/graph/dependents.ts';
 import { renderMarkdownDocument } from '#lib/markdown/render.ts';
 import { PortalSearchClient } from '#lib/search/client.svelte.ts';
 import { normalizeRelationEdges } from '#lib/search/helpers.ts';
@@ -180,6 +185,216 @@ describe('Approved L2a Sharp Dense ASCII hero banner visual, font, responsive & 
     for (const width of [320, 768, 1360]) {
       await page.viewport(width, 900);
       // Allow browser layout reflow to settle.
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      expect(
+        document.documentElement.scrollWidth,
+        `expected zero horizontal overflow at ${width}px`,
+      ).toBeLessThanOrEqual(window.innerWidth);
+    }
+
+    await page.viewport(1360, 900);
+    const axeResults = await axe.run(document.body, {
+      runOnly: {
+        type: 'tag',
+        values: ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'],
+      },
+    });
+    expect(
+      axeResults.violations,
+      `axe-core WCAG 2.2 AA violations: ${JSON.stringify(axeResults.violations, null, 2)}`,
+    ).toEqual([]);
+  });
+
+  it('renders compact Search (D) and Status (A) MascotArt stages with ligatures locked, zero overflow, and WCAG 2.2 AA compliance', async () => {
+    document.documentElement.dataset['theme'] = 'dark';
+    const main = document.createElement('main');
+    main.innerHTML = '<h1>Mascot compact host</h1>';
+    const host = document.createElement('div');
+    host.style.display = 'grid';
+    host.style.gap = '16px';
+    main.appendChild(host);
+    document.body.appendChild(main);
+
+    const visorCard = document.createElement('div');
+    visorCard.style.backgroundColor = 'var(--surface-banner)';
+    host.appendChild(visorCard);
+    const visorInst = mount(MascotArt, {
+      target: visorCard,
+      props: {
+        art: MASCOT_VISOR_L2A,
+        alt: MASCOT_VISOR_ALT,
+        variant: 'compact',
+        caption: 'OPTIC INSPECT · SEARCH',
+      },
+    });
+    mountedCleanups.push(() => {
+      void unmount(visorInst);
+    });
+
+    const calCard = document.createElement('div');
+    calCard.style.backgroundColor = 'var(--surface-banner)';
+    host.appendChild(calCard);
+    const calInst = mount(MascotArt, {
+      target: calCard,
+      props: {
+        art: MASCOT_CALIBRATION_L2A,
+        alt: MASCOT_CALIBRATION_ALT,
+        variant: 'compact',
+        caption: 'SELF-CALIBRATION · DIAGNOSTICS',
+      },
+    });
+    mountedCleanups.push(() => {
+      void unmount(calInst);
+    });
+
+    await document.fonts.load("500 12px 'Nordwand Mono'");
+    await document.fonts.ready;
+
+    const asciiNodes = main.querySelectorAll<HTMLElement>('pre.ascii-art');
+    expect(asciiNodes).toHaveLength(2);
+    for (const node of asciiNodes) {
+      expect(node.getAttribute('role')).toBe('img');
+      expect((node.getAttribute('aria-label') ?? '').length).toBeGreaterThan(20);
+      expect(getComputedStyle(node).fontVariantLigatures).toBe('none');
+    }
+
+    for (const width of [320, 768, 1360]) {
+      await page.viewport(width, 900);
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      expect(
+        document.documentElement.scrollWidth,
+        `expected zero horizontal overflow at ${width}px`,
+      ).toBeLessThanOrEqual(window.innerWidth);
+    }
+
+    await page.viewport(1360, 900);
+    const axeResults = await axe.run(document.body, {
+      runOnly: {
+        type: 'tag',
+        values: ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'],
+      },
+    });
+    expect(
+      axeResults.violations,
+      `axe-core WCAG 2.2 AA violations: ${JSON.stringify(axeResults.violations, null, 2)}`,
+    ).toEqual([]);
+  });
+});
+
+describe('Interactive Dependents Graph sidebar visualization, interactions & WCAG 2.2 AA guards', () => {
+  it('renders interactive SVG graph nodes, dispatches clicks and depth/direction changes, has zero overflow, and passes axe-core', async () => {
+    document.documentElement.dataset['theme'] = 'dark';
+    const main = document.createElement('main');
+    main.innerHTML = '<h1>Test Host</h1>';
+    const host = document.createElement('div');
+    main.appendChild(host);
+    document.body.appendChild(main);
+
+    const sampleGraph: DependencyGraph = {
+      rootPath: 'notes/article/inkling-ikv.md',
+      direction: 'dependents',
+      maxDepth: 2,
+      maxObservedDepth: 2,
+      rootIncomingCount: 1,
+      rootOutgoingCount: 1,
+      truncated: false,
+      nodes: [
+        {
+          path: 'notes/article/inkling-ikv.md',
+          entityId: 'con_root',
+          title: 'Pre-processed KV Cartridges',
+          collection: 'article',
+          depth: 0,
+          inDegree: 1,
+          outDegree: 0,
+        },
+        {
+          path: 'notes/github/erisinky.md',
+          entityId: 'con_d1',
+          title: 'erisinky Engine',
+          collection: 'github',
+          depth: 1,
+          inDegree: 1,
+          outDegree: 1,
+        },
+        {
+          path: 'notes/papers/mooncake.md',
+          entityId: 'con_d2',
+          title: 'Mooncake KV Pool',
+          collection: 'papers',
+          depth: 2,
+          inDegree: 0,
+          outDegree: 1,
+        },
+      ],
+      edges: [
+        {
+          id: 'notes/github/erisinky.md->notes/article/inkling-ikv.md',
+          sourcePath: 'notes/github/erisinky.md',
+          targetPath: 'notes/article/inkling-ikv.md',
+          kind: 'cites',
+          count: 1,
+        },
+        {
+          id: 'notes/papers/mooncake.md->notes/github/erisinky.md',
+          sourcePath: 'notes/papers/mooncake.md',
+          targetPath: 'notes/github/erisinky.md',
+          kind: 'links_to',
+          count: 1,
+        },
+      ],
+    };
+
+    const selectedPaths: string[] = [];
+    const selectedDepths: number[] = [];
+    const selectedDirections: GraphDirection[] = [];
+
+    const instance = mount(DependencyGraphSidebar, {
+      target: host,
+      props: {
+        rootPath: sampleGraph.rootPath,
+        graph: sampleGraph,
+        depth: 2,
+        direction: 'dependents',
+        loading: false,
+        hydrated: true,
+        errorMessage: null,
+        onSelectArticle: (p: string) => selectedPaths.push(p),
+        onDepthChange: (d: number) => selectedDepths.push(d),
+        onDirectionChange: (dir: GraphDirection) => selectedDirections.push(dir),
+      },
+    });
+    mountedCleanups.push(() => {
+      void unmount(instance);
+    });
+
+    const svgNodes = host.querySelectorAll<SVGGElement>('g.graph-node');
+    expect(svgNodes).toHaveLength(3);
+    expect(host.querySelectorAll('path.graph-edge')).toHaveLength(2);
+
+    const depthOneNode = [...svgNodes].find((el) =>
+      (el.getAttribute('aria-label') ?? '').includes('erisinky Engine'),
+    );
+    expect(depthOneNode).toBeDefined();
+    depthOneNode?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(selectedPaths).toContain('notes/github/erisinky.md');
+
+    const depthThreeBtn = [...host.querySelectorAll<HTMLButtonElement>('.seg-btn')].find(
+      (btn) => btn.textContent?.trim() === '3',
+    );
+    expect(depthThreeBtn).toBeDefined();
+    depthThreeBtn?.click();
+    expect(selectedDepths).toEqual([3]);
+
+    const refsBtn = [...host.querySelectorAll<HTMLButtonElement>('.seg-btn')].find(
+      (btn) => btn.textContent?.trim() === 'Refs',
+    );
+    expect(refsBtn).toBeDefined();
+    refsBtn?.click();
+    expect(selectedDirections).toEqual(['references']);
+
+    for (const width of [320, 768, 1360]) {
+      await page.viewport(width, 900);
       await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
       expect(
         document.documentElement.scrollWidth,
