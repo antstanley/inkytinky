@@ -145,6 +145,50 @@ fn cloudfront_signer_signs_verifies_and_rejects_tampering() {
 }
 
 #[test]
+fn core_error_to_envelope_sanitizes_server_and_upstream_diagnostics() {
+    let upstream = CoreError::Upstream {
+        message: "S3 GetObject(manifest) failed (HTTP 403, AccessDenied): service error".to_owned(),
+    };
+    assert!(upstream.to_string().contains("HTTP 403"));
+    assert!(upstream.to_string().contains("AccessDenied"));
+    let upstream_env = upstream.to_envelope();
+    assert_eq!(upstream_env.code, portal_types::ErrorCode::UpstreamError);
+    assert!(!upstream_env.message.contains("AccessDenied"));
+    assert!(!upstream_env.message.contains("GetObject"));
+    assert!(!upstream_env.message.contains("403"));
+
+    let internal = CoreError::Internal {
+        message: "failed parsing published index/manifest.osnm: secret internal detail".to_owned(),
+    };
+    let internal_env = internal.to_envelope();
+    assert_eq!(internal_env.code, portal_types::ErrorCode::InternalError);
+    assert!(!internal_env.message.contains("manifest.osnm"));
+    assert!(!internal_env.message.contains("secret internal detail"));
+
+    let throttled = CoreError::RateLimited {
+        message: "S3 HeadObject throttled (HTTP 503, SlowDown)".to_owned(),
+    };
+    let throttled_env = throttled.to_envelope();
+    assert_eq!(throttled_env.code, portal_types::ErrorCode::RateLimited);
+    assert!(!throttled_env.message.contains("HeadObject"));
+    assert!(!throttled_env.message.contains("SlowDown"));
+
+    let conflict = CoreError::Conflict {
+        message: "S3 PutObject(manifest) conditional precondition failed (HTTP 409)".to_owned(),
+    };
+    let conflict_env = conflict.to_envelope();
+    assert_eq!(conflict_env.code, portal_types::ErrorCode::Conflict);
+    assert!(!conflict_env.message.contains("PutObject"));
+
+    let not_ready = CoreError::IndexNotReady {
+        message: "published index/manifest.osnm does not exist yet".to_owned(),
+    };
+    let not_ready_env = not_ready.to_envelope();
+    assert_eq!(not_ready_env.code, portal_types::ErrorCode::IndexNotReady);
+    assert!(not_ready_env.message.contains("does not exist yet"));
+}
+
+#[test]
 fn constant_time_eq_positive_and_negative_cases() {
     assert!(constant_time_eq(
         b"secret-token-value",

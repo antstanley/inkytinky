@@ -41,5 +41,6 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 rand.workspace = true
 rsa.workspace = true

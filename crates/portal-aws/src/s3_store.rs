@@ -436,22 +436,26 @@ impl IndexStorage for S3IndexStorage {
         if let Err(err) = result
             && !is_s3_not_found(&err)
         {
-            warn!(key = %key, error = %err, "failed clearing S3 retired tag on re-uploaded shard");
+            let mapped = map_s3_error("DeleteObjectTagging", &err);
+            warn!(key = %key, error = %mapped, "failed clearing S3 retired tag on re-uploaded shard");
         }
         Ok(())
     }
 }
 
 fn is_s3_not_found<E: ProvideErrorMetadata>(err: &SdkError<E>) -> bool {
-    if err
-        .raw_response()
-        .is_some_and(|raw| raw.status().as_u16() == 404)
-    {
+    let code = err.as_service_error().and_then(ProvideErrorMetadata::code);
+    if matches!(code, Some("NoSuchKey" | "NotFound")) {
         return true;
     }
-    err.as_service_error()
-        .and_then(ProvideErrorMetadata::code)
-        .is_some_and(|code| matches!(code, "NoSuchKey" | "NotFound"))
+    if code.is_some() {
+        // Other named 404 service errors (for example, `NoSuchBucket`) indicate infrastructure
+        // misconfiguration rather than an absent object key and must surface as upstream errors.
+        return false;
+    }
+    // `HeadObject` 404 responses carry no XML error body, so the service error code may be `None`.
+    err.raw_response()
+        .is_some_and(|raw| raw.status().as_u16() == 404)
 }
 
 fn map_s3_error<E: ProvideErrorMetadata + std::fmt::Display>(
@@ -460,24 +464,26 @@ fn map_s3_error<E: ProvideErrorMetadata + std::fmt::Display>(
 ) -> AwsError {
     let status = err.raw_response().map(|raw| raw.status().as_u16());
     let code = err.as_service_error().and_then(ProvideErrorMetadata::code);
-    match status {
-        Some(412 | 409) => AwsError::PreconditionFailed {
-            message: format!("S3 {op} conditional precondition failed (HTTP 412)"),
-        },
-        Some(429 | 503) => AwsError::Throttled {
-            message: format!("S3 {op} throttled or unavailable"),
-        },
-        _ => {
-            let detail = match (status, code) {
-                (Some(s), Some(c)) => format!(" (HTTP {s}, {c})"),
-                (Some(s), None) => format!(" (HTTP {s})"),
-                (None, Some(c)) => format!(" ({c})"),
-                (None, None) => String::new(),
-            };
-            AwsError::Upstream {
-                message: format!("S3 {op} failed{detail}: {err}"),
+    let detail = match (status, code) {
+        (Some(s), Some(c)) => format!(" (HTTP {s}, {c})"),
+        (Some(s), None) => format!(" (HTTP {s})"),
+        (None, Some(c)) => format!(" ({c})"),
+        (None, None) => String::new(),
+    };
+    match (status, code) {
+        (Some(412 | 409), _) | (_, Some("PreconditionFailed" | "ConditionalRequestConflict")) => {
+            AwsError::PreconditionFailed {
+                message: format!("S3 {op} conditional precondition failed{detail}"),
             }
         }
+        (Some(429 | 503), _) | (_, Some("SlowDown" | "ServiceUnavailable")) => {
+            AwsError::Throttled {
+                message: format!("S3 {op} throttled or unavailable{detail}"),
+            }
+        }
+        _ => AwsError::Upstream {
+            message: format!("S3 {op} failed{detail}: {err}"),
+        },
     }
 }
 
@@ -486,19 +492,68 @@ mod tests {
     use aws_sdk_s3::config::http::HttpResponse;
     use aws_sdk_s3::error::{ErrorMetadata, SdkError};
     use aws_sdk_s3::operation::get_object::GetObjectError;
+    use aws_sdk_s3::operation::head_object::HeadObjectError;
+    use aws_sdk_s3::operation::put_object::PutObjectError;
     use aws_sdk_s3::primitives::SdkBody;
-    use aws_sdk_s3::types::error::NoSuchKey;
+    use aws_sdk_s3::types::error::{NoSuchKey, NotFound};
 
     use super::*;
 
     #[test]
-    fn treats_404_and_no_such_key_as_not_found() {
-        let status = 404_u16.try_into().expect("valid HTTP status code");
-        let err = SdkError::service_error(
-            GetObjectError::NoSuchKey(NoSuchKey::builder().message("missing").build()),
-            HttpResponse::new(status, SdkBody::empty()),
+    fn treats_404_and_no_such_key_or_not_found_as_not_found() {
+        let status_404 = 404_u16.try_into().expect("valid HTTP status code");
+        let get_err = SdkError::service_error(
+            GetObjectError::NoSuchKey(
+                NoSuchKey::builder()
+                    .message("missing")
+                    .meta(
+                        ErrorMetadata::builder()
+                            .code("NoSuchKey")
+                            .message("The specified key does not exist.")
+                            .build(),
+                    )
+                    .build(),
+            ),
+            HttpResponse::new(status_404, SdkBody::empty()),
         );
-        assert!(is_s3_not_found(&err));
+        assert!(is_s3_not_found(&get_err));
+
+        // HeadObject 404 carries no XML body, so ErrorMetadata::code() may be None.
+        let head_err_no_code = SdkError::service_error(
+            HeadObjectError::NotFound(NotFound::builder().build()),
+            HttpResponse::new(status_404, SdkBody::empty()),
+        );
+        assert!(is_s3_not_found(&head_err_no_code));
+
+        // Code branch works independently even without an HTTP 404 status.
+        let status_400 = 400_u16.try_into().expect("valid HTTP status code");
+        let code_only_err = SdkError::service_error(
+            GetObjectError::generic(ErrorMetadata::builder().code("NoSuchKey").build()),
+            HttpResponse::new(status_400, SdkBody::empty()),
+        );
+        assert!(is_s3_not_found(&code_only_err));
+    }
+
+    #[test]
+    fn does_not_treat_404_no_such_bucket_as_missing_object() {
+        let status_404 = 404_u16.try_into().expect("valid HTTP status code");
+        let err = SdkError::service_error(
+            GetObjectError::generic(
+                ErrorMetadata::builder()
+                    .code("NoSuchBucket")
+                    .message("The specified bucket does not exist")
+                    .build(),
+            ),
+            HttpResponse::new(status_404, SdkBody::empty()),
+        );
+        assert!(!is_s3_not_found(&err));
+        match map_s3_error("GetObject(manifest)", &err) {
+            AwsError::Upstream { message } => {
+                assert!(message.contains("HTTP 404"));
+                assert!(message.contains("NoSuchBucket"));
+            }
+            other => panic!("expected AwsError::Upstream, got {other:?}"),
+        }
     }
 
     #[test]
@@ -519,6 +574,63 @@ mod tests {
             AwsError::Upstream { message } => {
                 assert!(message.contains("HTTP 403"));
                 assert!(message.contains("AccessDenied"));
+            }
+            other => panic!("expected AwsError::Upstream, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn maps_precondition_409_412_throttling_and_transport_errors_accurately() {
+        let status_409 = 409_u16.try_into().expect("valid HTTP status code");
+        let err_409 = SdkError::service_error(
+            PutObjectError::generic(
+                ErrorMetadata::builder()
+                    .code("ConditionalRequestConflict")
+                    .build(),
+            ),
+            HttpResponse::new(status_409, SdkBody::empty()),
+        );
+        match map_s3_error("PutObject(manifest)", &err_409) {
+            AwsError::PreconditionFailed { message } => {
+                assert!(message.contains("HTTP 409"));
+                assert!(!message.contains("HTTP 412"));
+                assert!(message.contains("ConditionalRequestConflict"));
+            }
+            other => panic!("expected AwsError::PreconditionFailed, got {other:?}"),
+        }
+
+        let status_412 = 412_u16.try_into().expect("valid HTTP status code");
+        let err_412 = SdkError::service_error(
+            PutObjectError::generic(ErrorMetadata::builder().code("PreconditionFailed").build()),
+            HttpResponse::new(status_412, SdkBody::empty()),
+        );
+        match map_s3_error("PutObject(manifest)", &err_412) {
+            AwsError::PreconditionFailed { message } => {
+                assert!(message.contains("HTTP 412"));
+                assert!(message.contains("PreconditionFailed"));
+            }
+            other => panic!("expected AwsError::PreconditionFailed, got {other:?}"),
+        }
+
+        let status_503 = 503_u16.try_into().expect("valid HTTP status code");
+        let err_503 = SdkError::service_error(
+            GetObjectError::generic(ErrorMetadata::builder().code("SlowDown").build()),
+            HttpResponse::new(status_503, SdkBody::empty()),
+        );
+        match map_s3_error("GetObject", &err_503) {
+            AwsError::Throttled { message } => {
+                assert!(message.contains("HTTP 503"));
+                assert!(message.contains("SlowDown"));
+            }
+            other => panic!("expected AwsError::Throttled, got {other:?}"),
+        }
+
+        let timeout_err: SdkError<GetObjectError> = SdkError::timeout_error("timed out");
+        assert!(!is_s3_not_found(&timeout_err));
+        match map_s3_error("GetObject(manifest)", &timeout_err) {
+            AwsError::Upstream { message } => {
+                assert!(!message.contains("()"));
+                assert!(message.starts_with("S3 GetObject(manifest) failed: "));
             }
             other => panic!("expected AwsError::Upstream, got {other:?}"),
         }

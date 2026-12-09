@@ -300,3 +300,158 @@ fn api_config_validates_required_vars_and_ttl_bounds() {
     );
     assert!(ApiConfig::from_map(&env).is_err());
 }
+
+struct FailingIndexStorage;
+
+#[async_trait::async_trait]
+impl portal_core::ports::IndexStorage for FailingIndexStorage {
+    async fn get_scope(&self) -> Result<Vec<u8>, portal_core::CoreError> {
+        Err(portal_core::CoreError::Upstream {
+            message: "S3 GetObject(scope.json) failed (HTTP 403, AccessDenied): service error"
+                .to_owned(),
+        })
+    }
+
+    async fn get_manifest(
+        &self,
+        _key: &portal_types::S3ObjectKey,
+    ) -> Result<Option<portal_core::ports::ManifestObject>, portal_core::CoreError> {
+        Err(portal_core::CoreError::Upstream {
+            message: "S3 GetObject(manifest) failed (HTTP 403, AccessDenied): service error"
+                .to_owned(),
+        })
+    }
+
+    async fn get_shard(
+        &self,
+        _key: &portal_types::S3ObjectKey,
+    ) -> Result<Vec<u8>, portal_core::CoreError> {
+        Err(portal_core::CoreError::Upstream {
+            message: "S3 GetObject(shard) failed (HTTP 403, AccessDenied): service error"
+                .to_owned(),
+        })
+    }
+
+    async fn put_shard(
+        &self,
+        _key: &portal_types::S3ObjectKey,
+        _bytes: Vec<u8>,
+        _immutable: bool,
+    ) -> Result<(), portal_core::CoreError> {
+        Ok(())
+    }
+
+    async fn put_manifest_conditional(
+        &self,
+        _key: &portal_types::S3ObjectKey,
+        _bytes: Vec<u8>,
+        _prior_etag: Option<&str>,
+        _cache_control: &str,
+        _generation_id: &str,
+    ) -> Result<String, portal_core::CoreError> {
+        Ok("etag".to_owned())
+    }
+
+    async fn tag_shard_retired(
+        &self,
+        _key: &portal_types::S3ObjectKey,
+    ) -> Result<(), portal_core::CoreError> {
+        Ok(())
+    }
+
+    async fn clear_shard_retired_tag(
+        &self,
+        _key: &portal_types::S3ObjectKey,
+    ) -> Result<(), portal_core::CoreError> {
+        Ok(())
+    }
+}
+
+struct FailingKeyProvider;
+
+#[async_trait::async_trait]
+impl portal_core::ports::SigningKeyProvider for FailingKeyProvider {
+    async fn signing_key(
+        &self,
+    ) -> Result<portal_core::ports::SigningKeyMaterial, portal_core::CoreError> {
+        Err(portal_core::CoreError::Upstream {
+            message: "Secrets Manager GetSecretValue(signing_key) failed: internal arn".to_owned(),
+        })
+    }
+
+    async fn origin_verify_secret(&self) -> Result<String, portal_core::CoreError> {
+        Err(portal_core::CoreError::Upstream {
+            message: "Secrets Manager GetSecretValue(origin_verify) failed: internal arn"
+                .to_owned(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn upstream_s3_and_secrets_errors_are_sanitized_in_public_http_responses() {
+    let (priv_pem, _) = test_rsa_pems();
+    let now = Timestamp::parse("2026-12-05T12:00:00Z").unwrap();
+    let corpus = Arc::new(InMemoryCorpusStore::new());
+    let keys = Arc::new(StaticKeyProvider::new(
+        "KAPIKEY",
+        priv_pem,
+        TEST_ORIGIN_SECRET,
+    ));
+    let clock = Arc::new(FixedClock::new(now.clone()));
+    let presign = PresignService::new(
+        Arc::clone(&corpus),
+        Arc::clone(&keys),
+        Arc::clone(&clock),
+        "portal.cloudfront.net",
+        SIGNED_URL_TTL_SECONDS_DEFAULT,
+    )
+    .expect("presign service");
+    let status = StatusService::new(Arc::new(FailingIndexStorage), Arc::clone(&clock));
+    let router = ApiRouter::new(presign, status, keys, Arc::clone(&clock), "0.1.0");
+
+    let req = make_request(
+        Method::GET,
+        "/api/v1/index/status",
+        Some(TEST_ORIGIN_SECRET),
+        Body::Empty,
+    );
+    let resp = router.handle(&req, "req-upstream-1").await;
+    assert_eq!(resp.status().as_u16(), 502);
+    let raw = body_text(resp.body());
+    assert!(!raw.contains("AccessDenied"));
+    assert!(!raw.contains("GetObject"));
+    assert!(!raw.contains("403"));
+    let env: ErrorEnvelope = serde_json::from_str(raw).unwrap();
+    assert_eq!(env.code, ErrorCode::UpstreamError);
+    assert_eq!(env.request_id.as_deref(), Some("req-upstream-1"));
+
+    // Unauthenticated request when Secrets Manager fails during origin verification must also
+    // return a sanitized 502 envelope without disclosing Secrets Manager or ARN details.
+    let failing_keys = Arc::new(FailingKeyProvider);
+    let failing_presign = PresignService::new(
+        corpus,
+        Arc::clone(&failing_keys),
+        Arc::clone(&clock),
+        "portal.cloudfront.net",
+        SIGNED_URL_TTL_SECONDS_DEFAULT,
+    )
+    .expect("presign service");
+    let failing_status =
+        StatusService::new(Arc::new(InMemoryIndexStorage::new()), Arc::clone(&clock));
+    let failing_router = ApiRouter::new(
+        failing_presign,
+        failing_status,
+        failing_keys,
+        clock,
+        "0.1.0",
+    );
+    let unauth_req = make_request(Method::GET, "/api/v1/health", None, Body::Empty);
+    let unauth_resp = failing_router.handle(&unauth_req, "req-secrets-1").await;
+    assert_eq!(unauth_resp.status().as_u16(), 502);
+    let unauth_raw = body_text(unauth_resp.body());
+    assert!(!unauth_raw.contains("Secrets Manager"));
+    assert!(!unauth_raw.contains("origin_verify"));
+    assert!(!unauth_raw.contains("internal arn"));
+    let unauth_env: ErrorEnvelope = serde_json::from_str(unauth_raw).unwrap();
+    assert_eq!(unauth_env.code, ErrorCode::UpstreamError);
+}

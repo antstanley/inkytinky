@@ -210,29 +210,61 @@ describe('PortalStack CDK topology and security boundaries', () => {
     expect(apiPolicyJson).not.toContain('sqs:');
     expect(apiPolicyJson).toContain('"StringLikeIfExists"');
 
-    // Verify api-lambda ListBucket scopes to both corpus/* and index/* so missing
+    // Verify api-lambda ListBucket and GetObject IAM boundaries structurally so missing
     // index/manifest.osnm on first environment bootstrap returns 404 (503 index_not_ready),
-    // not 403 AccessDenied (502 upstream_error).
-    const apiStatements = (
-      apiEntry?.[1] as {
-        Properties?: {
-          PolicyDocument?: {
-            Statement?: Array<{
-              Action?: string | string[];
-              Condition?: { StringLikeIfExists?: { 's3:prefix'?: string[] } };
-            }>;
-          };
-        };
-      }
-    )?.Properties?.PolicyDocument?.Statement;
-    const apiListStmt = apiStatements?.find(
-      (s) =>
-        s.Action === 's3:ListBucket' ||
-        (Array.isArray(s.Action) && s.Action.includes('s3:ListBucket')),
-    );
-    expect(apiListStmt?.Condition?.StringLikeIfExists?.['s3:prefix']).toEqual([
-      'corpus/*',
-      'index/*',
+    // not 403 AccessDenied (502 upstream_error), without broadening bucket or object access.
+    interface IamStatement {
+      Effect?: string;
+      Action?: string | string[];
+      Resource?: unknown;
+      Condition?: { StringLikeIfExists?: { 's3:prefix'?: string[] } };
+    }
+    const extractStatements = (entry: [string, unknown] | undefined): IamStatement[] =>
+      (
+        entry?.[1] as {
+          Properties?: { PolicyDocument?: { Statement?: IamStatement[] } };
+        }
+      )?.Properties?.PolicyDocument?.Statement ?? [];
+    const hasAction = (stmt: IamStatement, action: string): boolean =>
+      stmt.Action === action || (Array.isArray(stmt.Action) && stmt.Action.includes(action));
+
+    const apiStatements = extractStatements(apiEntry);
+    const apiListStmts = apiStatements.filter((s) => hasAction(s, 's3:ListBucket'));
+    expect(apiListStmts).toHaveLength(1);
+    expect(apiListStmts[0]?.Effect).toBe('Allow');
+    // s3:ListBucket must target the bucket ARN itself (Fn::GetAtt [StorageCorpusDataBucket*, Arn]),
+    // never an object wildcard `/*`.
+    expect(apiListStmts[0]?.Resource).toEqual({
+      'Fn::GetAtt': [expect.stringMatching(/^StorageCorpusDataBucket/), 'Arn'],
+    });
+    expect(apiListStmts[0]?.Condition).toEqual({
+      StringLikeIfExists: {
+        's3:prefix': ['corpus/*', 'index/*'],
+      },
+    });
+
+    const apiGetStmts = apiStatements.filter((s) => hasAction(s, 's3:GetObject'));
+    expect(apiGetStmts).toHaveLength(1);
+    expect(apiGetStmts[0]?.Effect).toBe('Allow');
+    expect(apiGetStmts[0]?.Resource).toEqual([
+      {
+        'Fn::Join': [
+          '',
+          [
+            { 'Fn::GetAtt': [expect.stringMatching(/^StorageCorpusDataBucket/), 'Arn'] },
+            '/index/manifest.osnm',
+          ],
+        ],
+      },
+      {
+        'Fn::Join': [
+          '',
+          [
+            { 'Fn::GetAtt': [expect.stringMatching(/^StorageCorpusDataBucket/), 'Arn'] },
+            '/corpus/*',
+          ],
+        ],
+      },
     ]);
 
     const indexerPolicyJson = JSON.stringify(indexerEntry?.[1]);
@@ -240,6 +272,19 @@ describe('PortalStack CDK topology and security boundaries', () => {
     expect(indexerPolicyJson).not.toContain('secretsmanager:');
     expect(indexerPolicyJson).toContain('cloudfront:CreateInvalidation');
     expect(indexerPolicyJson).toContain('"StringLikeIfExists"');
+
+    const indexerStatements = extractStatements(indexerEntry);
+    const indexerListStmts = indexerStatements.filter((s) => hasAction(s, 's3:ListBucket'));
+    expect(indexerListStmts).toHaveLength(1);
+    expect(indexerListStmts[0]?.Effect).toBe('Allow');
+    expect(indexerListStmts[0]?.Resource).toEqual({
+      'Fn::GetAtt': [expect.stringMatching(/^StorageCorpusDataBucket/), 'Arn'],
+    });
+    expect(indexerListStmts[0]?.Condition).toEqual({
+      StringLikeIfExists: {
+        's3:prefix': ['corpus/*', 'index/*', 'index-state/*'],
+      },
+    });
 
     // Verify EventBridge rules route into SQS FIFO with static MessageGroupId "corpus-index".
     template.hasResourceProperties('AWS::Events::Rule', {
