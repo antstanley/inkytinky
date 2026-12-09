@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use aws_sdk_s3::Client;
-use aws_sdk_s3::error::SdkError;
+use aws_sdk_s3::error::{ProvideErrorMetadata, SdkError};
 use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::types::{Tag, Tagging};
 use portal_core::CoreError;
@@ -442,13 +442,24 @@ impl IndexStorage for S3IndexStorage {
     }
 }
 
-fn is_s3_not_found<E>(err: &SdkError<E>) -> bool {
-    err.raw_response()
+fn is_s3_not_found<E: ProvideErrorMetadata>(err: &SdkError<E>) -> bool {
+    if err
+        .raw_response()
         .is_some_and(|raw| raw.status().as_u16() == 404)
+    {
+        return true;
+    }
+    err.as_service_error()
+        .and_then(ProvideErrorMetadata::code)
+        .is_some_and(|code| matches!(code, "NoSuchKey" | "NotFound"))
 }
 
-fn map_s3_error<E: std::fmt::Display>(op: &str, err: &SdkError<E>) -> AwsError {
+fn map_s3_error<E: ProvideErrorMetadata + std::fmt::Display>(
+    op: &str,
+    err: &SdkError<E>,
+) -> AwsError {
     let status = err.raw_response().map(|raw| raw.status().as_u16());
+    let code = err.as_service_error().and_then(ProvideErrorMetadata::code);
     match status {
         Some(412 | 409) => AwsError::PreconditionFailed {
             message: format!("S3 {op} conditional precondition failed (HTTP 412)"),
@@ -456,8 +467,60 @@ fn map_s3_error<E: std::fmt::Display>(op: &str, err: &SdkError<E>) -> AwsError {
         Some(429 | 503) => AwsError::Throttled {
             message: format!("S3 {op} throttled or unavailable"),
         },
-        _ => AwsError::Upstream {
-            message: format!("S3 {op} failed: {err}"),
-        },
+        _ => {
+            let detail = match (status, code) {
+                (Some(s), Some(c)) => format!(" (HTTP {s}, {c})"),
+                (Some(s), None) => format!(" (HTTP {s})"),
+                (None, Some(c)) => format!(" ({c})"),
+                (None, None) => String::new(),
+            };
+            AwsError::Upstream {
+                message: format!("S3 {op} failed{detail}: {err}"),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aws_sdk_s3::config::http::HttpResponse;
+    use aws_sdk_s3::error::{ErrorMetadata, SdkError};
+    use aws_sdk_s3::operation::get_object::GetObjectError;
+    use aws_sdk_s3::primitives::SdkBody;
+    use aws_sdk_s3::types::error::NoSuchKey;
+
+    use super::*;
+
+    #[test]
+    fn treats_404_and_no_such_key_as_not_found() {
+        let status = 404_u16.try_into().expect("valid HTTP status code");
+        let err = SdkError::service_error(
+            GetObjectError::NoSuchKey(NoSuchKey::builder().message("missing").build()),
+            HttpResponse::new(status, SdkBody::empty()),
+        );
+        assert!(is_s3_not_found(&err));
+    }
+
+    #[test]
+    fn does_not_treat_403_access_denied_as_not_found_and_preserves_diagnostics() {
+        let status = 403_u16.try_into().expect("valid HTTP status code");
+        let err = SdkError::service_error(
+            GetObjectError::generic(
+                ErrorMetadata::builder()
+                    .code("AccessDenied")
+                    .message("Access Denied")
+                    .build(),
+            ),
+            HttpResponse::new(status, SdkBody::empty()),
+        );
+        assert!(!is_s3_not_found(&err));
+        let mapped = map_s3_error("GetObject(manifest)", &err);
+        match mapped {
+            AwsError::Upstream { message } => {
+                assert!(message.contains("HTTP 403"));
+                assert!(message.contains("AccessDenied"));
+            }
+            other => panic!("expected AwsError::Upstream, got {other:?}"),
+        }
     }
 }

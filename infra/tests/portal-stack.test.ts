@@ -210,6 +210,31 @@ describe('PortalStack CDK topology and security boundaries', () => {
     expect(apiPolicyJson).not.toContain('sqs:');
     expect(apiPolicyJson).toContain('"StringLikeIfExists"');
 
+    // Verify api-lambda ListBucket scopes to both corpus/* and index/* so missing
+    // index/manifest.osnm on first environment bootstrap returns 404 (503 index_not_ready),
+    // not 403 AccessDenied (502 upstream_error).
+    const apiStatements = (
+      apiEntry?.[1] as {
+        Properties?: {
+          PolicyDocument?: {
+            Statement?: Array<{
+              Action?: string | string[];
+              Condition?: { StringLikeIfExists?: { 's3:prefix'?: string[] } };
+            }>;
+          };
+        };
+      }
+    )?.Properties?.PolicyDocument?.Statement;
+    const apiListStmt = apiStatements?.find(
+      (s) =>
+        s.Action === 's3:ListBucket' ||
+        (Array.isArray(s.Action) && s.Action.includes('s3:ListBucket')),
+    );
+    expect(apiListStmt?.Condition?.StringLikeIfExists?.['s3:prefix']).toEqual([
+      'corpus/*',
+      'index/*',
+    ]);
+
     const indexerPolicyJson = JSON.stringify(indexerEntry?.[1]);
     expect(indexerPolicyJson).not.toContain('"s3:DeleteObject"');
     expect(indexerPolicyJson).not.toContain('secretsmanager:');
