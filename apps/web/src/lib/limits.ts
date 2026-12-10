@@ -67,3 +67,18 @@ export const GRAPH_EDGES_MAX = 180;
 
 /** Hard upper bound on BFS frontier relation RPC calls per graph build. */
 export const GRAPH_BFS_EXPANSIONS_MAX = 64;
+
+/** Maximum ASCII byte length of a `ProjectSlug`. */
+export const PROJECT_SLUG_BYTES_MAX = 128;
+
+/** Maximum UTF-8 byte length of a submitted repository URL. */
+export const PROJECT_URL_BYTES_MAX = 512;
+
+/** Maximum projects returned in one `/api/v1/projects` or matrix response. */
+export const PROJECTS_LIST_MAX = 500;
+
+/** Maximum recent assessment runs returned by `GET /api/v1/projects/{slug}`. */
+export const PROJECT_RECENT_RUNS_MAX = 10;
+
+/** Client-side polling interval in milliseconds while a project is queued/verifying/assessing. */
+export const PROJECT_POLL_INTERVAL_MS = 5_000;

@@ -207,7 +207,10 @@ describe('PortalStack CDK topology and security boundaries', () => {
     expect(apiPolicyJson).not.toContain('"s3:PutObject"');
     expect(apiPolicyJson).not.toContain('"s3:DeleteObject"');
     expect(apiPolicyJson).not.toContain('index-state/');
-    expect(apiPolicyJson).not.toContain('sqs:');
+    expect(apiPolicyJson).not.toContain('ProjectAssessQueue');
+    expect(apiPolicyJson).not.toContain('CorpusChangesQueue');
+    expect(apiPolicyJson).toContain('"sqs:SendMessage"');
+    expect(apiPolicyJson).toContain('"dynamodb:TransactWriteItems"');
     expect(apiPolicyJson).toContain('"StringLikeIfExists"');
 
     // Verify api-lambda ListBucket and GetObject IAM boundaries structurally so missing
@@ -295,6 +298,78 @@ describe('PortalStack CDK topology and security boundaries', () => {
       ]),
     });
   });
+
+  it('provisions ProjectsTable DynamoDB index, two-stage SQS pipeline, and daily watcher', () => {
+    template.resourceCountIs('AWS::DynamoDB::Table', 1);
+    template.hasResourceProperties('AWS::DynamoDB::Table', {
+      BillingMode: 'PAY_PER_REQUEST',
+      TimeToLiveSpecification: { AttributeName: 'ttl_epoch', Enabled: true },
+      GlobalSecondaryIndexes: Match.arrayWith([
+        Match.objectLike({ IndexName: 'GSI1' }),
+        Match.objectLike({ IndexName: 'GSI2' }),
+      ]),
+    });
+
+    // Stage-2 FIFO assess queue + bounded concurrency ESM (batchSize 1, maxConcurrency 3).
+    template.hasResourceProperties('AWS::SQS::Queue', {
+      FifoQueue: true,
+      VisibilityTimeout: 1080,
+      RedrivePolicy: Match.objectLike({ maxReceiveCount: 3 }),
+    });
+    template.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
+      BatchSize: 1,
+      ScalingConfig: { MaximumConcurrency: 3 },
+      FunctionResponseTypes: ['ReportBatchItemFailures'],
+    });
+
+    // Stage-2 microVM Lambda provisioned with 3072 MiB RAM, 4096 MiB /tmp, 900s timeout, and configurable nanus env.
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Architectures: ['arm64'],
+      MemorySize: 3072,
+      Timeout: 900,
+      EphemeralStorage: { Size: 4096 },
+      Environment: {
+        Variables: Match.objectLike({
+          NANUS_PROVIDER: 'anthropic',
+          NANUS_MODEL: 'claude-sonnet-4-20250514',
+        }),
+      },
+    });
+
+    // Daily EventBridge cron rule triggering Stage-3 watcher.
+    template.hasResourceProperties('AWS::Events::Rule', {
+      ScheduleExpression: 'cron(0 3 * * ? *)',
+    });
+
+    // Paired IAM isolation: Stage-1 verifier has zero Secrets Manager or S3 write access;
+    // Stage-2 assessor S3 PutObject is restricted strictly to corpus/notes/projects/*.
+    const policies = template.findResources('AWS::IAM::Policy');
+    const verifierEntry = Object.entries(policies).find(([id]) =>
+      id.includes('ProjectVerifierLambda'),
+    );
+    const assessorEntry = Object.entries(policies).find(([id]) =>
+      id.includes('ProjectAssessorLambda'),
+    );
+    const watcherEntry = Object.entries(policies).find(([id]) =>
+      id.includes('ProjectWatcherLambda'),
+    );
+    expect(verifierEntry).toBeDefined();
+    expect(assessorEntry).toBeDefined();
+    expect(watcherEntry).toBeDefined();
+
+    const verifierJson = JSON.stringify(verifierEntry?.[1]);
+    expect(verifierJson).not.toContain('secretsmanager:');
+    expect(verifierJson).not.toContain('s3:PutObject');
+    expect(verifierJson).toContain('sqs:SendMessage');
+
+    const assessorJson = JSON.stringify(assessorEntry?.[1]);
+    expect(assessorJson).toContain('/corpus/notes/projects/*');
+    expect(assessorJson).toContain('secretsmanager:GetSecretValue');
+
+    const watcherJson = JSON.stringify(watcherEntry?.[1]);
+    expect(watcherJson).not.toContain('ProjectAssessQueue');
+    expect(watcherJson).not.toContain('secretsmanager:');
+  });
 });
 
 describe('spa-rewrite.js CloudFront Function', () => {
@@ -315,6 +390,10 @@ describe('spa-rewrite.js CloudFront Function', () => {
     expect(runRewrite('/graph')).toBe('/index.html');
     expect(runRewrite('/graph/notes/article/inkling-ikv.md')).toBe('/index.html');
     expect(runRewrite('/relations/notes/papers/mooncake.md')).toBe('/index.html');
+    expect(runRewrite('/projects')).toBe('/index.html');
+    expect(runRewrite('/projects/new')).toBe('/index.html');
+    expect(runRewrite('/projects/github-antstanley-inky-lambda')).toBe('/index.html');
+    expect(runRewrite('/projects/llama.cpp')).toBe('/index.html');
   });
 
   it('passes static assets, fonts, and SvelteKit chunks through unchanged for honest 404s', () => {

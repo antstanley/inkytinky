@@ -14,6 +14,10 @@ infra/cdk.out/
 .vitest/
 *.tsbuildinfo
 
+# Python bytecode caches
+__pycache__/
+*.pyc
+
 # Local dev index & secrets (never commit private keys or tokens)
 .dev-local/
 .env

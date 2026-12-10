@@ -3,8 +3,11 @@
 use std::collections::BTreeMap;
 
 use portal_core::CoreError;
+use portal_core::project_service::ProjectRateLimits;
 use portal_core::signer::validate_distribution_host;
 use portal_types::limits::{
+    PROJECT_SUBMIT_CLIENT_DAILY_DEFAULT, PROJECT_SUBMIT_CLIENT_DAILY_MAX,
+    PROJECT_SUBMIT_GLOBAL_HOURLY_DEFAULT, PROJECT_SUBMIT_GLOBAL_HOURLY_MAX,
     SIGNED_URL_TTL_SECONDS_DEFAULT, SIGNED_URL_TTL_SECONDS_MAX, SIGNED_URL_TTL_SECONDS_MIN,
 };
 
@@ -23,6 +26,12 @@ pub struct ApiConfig {
     pub origin_verify_secret_arn: String,
     /// Signed URL lifetime in seconds (`30..=900`, default `300`).
     pub signed_url_ttl_seconds: u64,
+    /// `DynamoDB` `ProjectsTable` name.
+    pub projects_table_name: String,
+    /// SQS queue URL for Stage-1 non-LLM verification (`inkling-project-verify`).
+    pub project_verify_queue_url: String,
+    /// Bounded submission rate limits.
+    pub project_rate_limits: ProjectRateLimits,
 }
 
 impl ApiConfig {
@@ -40,6 +49,20 @@ impl ApiConfig {
         let signing_key_secret_arn = require_env(env, "SIGNING_KEY_SECRET_ARN")?;
         let origin_verify_secret_arn = require_env(env, "ORIGIN_VERIFY_SECRET_ARN")?;
         let signed_url_ttl_seconds = parse_ttl(env.get("SIGNED_URL_TTL_SECONDS"))?;
+        let projects_table_name = require_env(env, "PROJECTS_TABLE_NAME")?;
+        let project_verify_queue_url = require_env(env, "PROJECT_VERIFY_QUEUE_URL")?;
+        let global_hourly_max = parse_bounded_u32(
+            env.get("PROJECT_SUBMIT_GLOBAL_HOURLY_MAX"),
+            "PROJECT_SUBMIT_GLOBAL_HOURLY_MAX",
+            PROJECT_SUBMIT_GLOBAL_HOURLY_DEFAULT,
+            PROJECT_SUBMIT_GLOBAL_HOURLY_MAX,
+        )?;
+        let client_daily_max = parse_bounded_u32(
+            env.get("PROJECT_SUBMIT_CLIENT_DAILY_MAX"),
+            "PROJECT_SUBMIT_CLIENT_DAILY_MAX",
+            PROJECT_SUBMIT_CLIENT_DAILY_DEFAULT,
+            PROJECT_SUBMIT_CLIENT_DAILY_MAX,
+        )?;
 
         validate_distribution_host(&cloudfront_domain)?;
 
@@ -47,7 +70,7 @@ impl ApiConfig {
             (SIGNED_URL_TTL_SECONDS_MIN..=SIGNED_URL_TTL_SECONDS_MAX)
                 .contains(&signed_url_ttl_seconds)
         );
-        assert_ne!(corpus_bucket_name.trim(), "");
+        assert_ne!(projects_table_name.trim(), "");
         Ok(Self {
             corpus_bucket_name,
             cloudfront_domain,
@@ -55,6 +78,12 @@ impl ApiConfig {
             signing_key_secret_arn,
             origin_verify_secret_arn,
             signed_url_ttl_seconds,
+            projects_table_name,
+            project_verify_queue_url,
+            project_rate_limits: ProjectRateLimits {
+                global_hourly_max,
+                client_daily_max,
+            },
         })
     }
 }
@@ -88,5 +117,27 @@ fn parse_ttl(raw: Option<&String>) -> Result<u64, CoreError> {
     }
     assert!(parsed >= SIGNED_URL_TTL_SECONDS_MIN);
     assert!(parsed <= SIGNED_URL_TTL_SECONDS_MAX);
+    Ok(parsed)
+}
+
+fn parse_bounded_u32(
+    raw: Option<&String>,
+    key: &str,
+    default: u32,
+    max: u32,
+) -> Result<u32, CoreError> {
+    let Some(text) = raw.map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        return Ok(default);
+    };
+    let parsed: u32 = text.parse().map_err(|_| CoreError::InvalidRequest {
+        message: format!("{key} must be an unsigned integer"),
+    })?;
+    if parsed == 0 || parsed > max {
+        return Err(CoreError::InvalidRequest {
+            message: format!("{key} {parsed} outside 1..={max}"),
+        });
+    }
+    assert!(parsed >= 1);
+    assert!(parsed <= max);
     Ok(parsed)
 }

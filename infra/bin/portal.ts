@@ -41,6 +41,24 @@ const hostedZoneId = resolveParam('hostedZoneId', 'HOSTED_ZONE_ID');
 const hostedZoneName = resolveParam('hostedZoneName', 'HOSTED_ZONE_NAME');
 const apiLambdaCodeDir = resolveParam('apiLambdaCodeDir', 'API_LAMBDA_CODE_DIR');
 const indexerLambdaCodeDir = resolveParam('indexerLambdaCodeDir', 'INDEXER_LAMBDA_CODE_DIR');
+const projectVerifierLambdaCodeDir = resolveParam(
+  'projectVerifierLambdaCodeDir',
+  'PROJECT_VERIFIER_LAMBDA_CODE_DIR',
+);
+const projectWatcherLambdaCodeDir = resolveParam(
+  'projectWatcherLambdaCodeDir',
+  'PROJECT_WATCHER_LAMBDA_CODE_DIR',
+);
+const projectAssessorImageDir = resolveParam(
+  'projectAssessorImageDir',
+  'PROJECT_ASSESSOR_IMAGE_DIR',
+);
+const nanusLlmSecretArn = resolveParam('nanusLlmSecretArn', 'NANUS_LLM_SECRET_ARN');
+const nanusProvider = resolveParam('nanusProvider', 'NANUS_PROVIDER');
+const nanusModel = resolveParam('nanusModel', 'NANUS_MODEL');
+const nanusBaseUrl = resolveParam('nanusBaseUrl', 'NANUS_BASE_URL');
+const nanusContextMode = resolveParam('nanusContextMode', 'NANUS_CONTEXT_MODE');
+const nanusStreamUsage = resolveParam('nanusStreamUsage', 'NANUS_STREAM_USAGE');
 
 const config = parsePortalStackConfig({
   envName: resolveParam('envName', 'CDK_ENV_NAME') ?? 'dev',
@@ -58,6 +76,15 @@ const config = parsePortalStackConfig({
   ...(hostedZoneName !== undefined ? { hostedZoneName } : {}),
   ...(apiLambdaCodeDir !== undefined ? { apiLambdaCodeDir } : {}),
   ...(indexerLambdaCodeDir !== undefined ? { indexerLambdaCodeDir } : {}),
+  ...(projectVerifierLambdaCodeDir !== undefined ? { projectVerifierLambdaCodeDir } : {}),
+  ...(projectWatcherLambdaCodeDir !== undefined ? { projectWatcherLambdaCodeDir } : {}),
+  ...(projectAssessorImageDir !== undefined ? { projectAssessorImageDir } : {}),
+  ...(nanusLlmSecretArn !== undefined ? { nanusLlmSecretArn } : {}),
+  ...(nanusProvider !== undefined ? { nanusProvider } : {}),
+  ...(nanusModel !== undefined ? { nanusModel } : {}),
+  ...(nanusBaseUrl !== undefined ? { nanusBaseUrl } : {}),
+  ...(nanusContextMode !== undefined ? { nanusContextMode } : {}),
+  ...(nanusStreamUsage !== undefined ? { nanusStreamUsage } : {}),
 });
 
 const account =

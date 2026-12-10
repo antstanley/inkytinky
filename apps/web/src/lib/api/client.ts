@@ -19,7 +19,19 @@ import {
   IndexStatusResponseSchema,
   type PresignResponse,
   PresignResponseSchema,
+  type ProjectArchitecture,
+  type ProjectDetailResponse,
+  ProjectDetailResponseSchema,
+  type ProjectForge,
+  type ProjectListResponse,
+  ProjectListResponseSchema,
+  type ProjectMatrixResponse,
+  ProjectMatrixResponseSchema,
+  ProjectSlugSchema,
+  type ProjectStatus,
   type Result,
+  type SubmitProjectResponse,
+  SubmitProjectResponseSchema,
   VersionHintSchema,
   err,
   ok,
@@ -95,6 +107,93 @@ export async function presignBatch(
   );
 }
 
+/** Query filters for `GET /api/v1/projects`. */
+export interface ProjectListFilterParams {
+  readonly architectures?: readonly ProjectArchitecture[];
+  readonly forge?: ProjectForge;
+  readonly status?: ProjectStatus;
+  readonly q?: string;
+}
+
+/** Calls `GET /api/v1/projects`. */
+export function listProjects(
+  filters?: ProjectListFilterParams,
+  options?: ApiRequestOptions,
+): Promise<Result<ProjectListResponse, AppError>> {
+  const params = new URLSearchParams();
+  if (filters?.architectures !== undefined && filters.architectures.length > 0) {
+    params.set('arch', filters.architectures.join(','));
+  }
+  if (filters?.forge !== undefined) {
+    params.set('forge', filters.forge);
+  }
+  if (filters?.status !== undefined) {
+    params.set('status', filters.status);
+  }
+  if (filters?.q !== undefined && filters.q.trim().length > 0) {
+    params.set('q', filters.q.trim());
+  }
+  const suffix = params.size > 0 ? `?${params.toString()}` : '';
+  return requestJson(
+    `/api/v1/projects${suffix}`,
+    { method: 'GET' },
+    ProjectListResponseSchema,
+    options,
+  );
+}
+
+/** Calls `GET /api/v1/projects/matrix[?arch=...]`. */
+export function getProjectMatrix(
+  architectures?: readonly ProjectArchitecture[],
+  options?: ApiRequestOptions,
+): Promise<Result<ProjectMatrixResponse, AppError>> {
+  const params = new URLSearchParams();
+  if (architectures !== undefined && architectures.length > 0) {
+    params.set('arch', architectures.join(','));
+  }
+  const suffix = params.size > 0 ? `?${params.toString()}` : '';
+  return requestJson(
+    `/api/v1/projects/matrix${suffix}`,
+    { method: 'GET' },
+    ProjectMatrixResponseSchema,
+    options,
+  );
+}
+
+/** Calls `GET /api/v1/projects/{slug}`. */
+export async function getProject(
+  slug: string,
+  options?: ApiRequestOptions,
+): Promise<Result<ProjectDetailResponse, AppError>> {
+  const checked = v.safeParse(ProjectSlugSchema, slug);
+  if (!checked.success) {
+    return err({ code: 'invalid_request', message: `Invalid project slug: ${slug}` });
+  }
+  return requestJson(
+    `/api/v1/projects/${encodeURIComponent(checked.output)}`,
+    { method: 'GET' },
+    ProjectDetailResponseSchema,
+    options,
+  );
+}
+
+/** Calls `POST /api/v1/projects`. */
+export function submitProject(
+  repoUrl: string,
+  options?: ApiRequestOptions,
+): Promise<Result<SubmitProjectResponse, AppError>> {
+  return requestJson(
+    '/api/v1/projects',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ repo_url: repoUrl.trim() }),
+    },
+    SubmitProjectResponseSchema,
+    options,
+  );
+}
+
 async function requestJson<S extends v.BaseSchema<unknown, unknown, v.BaseIssue<unknown>>>(
   url: string,
   init: RequestInit,
@@ -135,6 +234,7 @@ async function requestJson<S extends v.BaseSchema<unknown, unknown, v.BaseIssue<
         message: env.output.message,
         status: response.status,
         ...(env.output.request_id !== undefined ? { request_id: env.output.request_id } : {}),
+        ...(env.output.details !== undefined ? { details: env.output.details } : {}),
       };
       return err(appErr);
     }

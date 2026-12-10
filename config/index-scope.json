@@ -5,6 +5,7 @@
     "notes/article/",
     "notes/github/",
     "notes/papers/",
+    "notes/projects/",
     "notes/quantization/"
   ],
   "include_paths": [

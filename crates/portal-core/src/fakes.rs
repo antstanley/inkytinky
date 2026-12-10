@@ -6,14 +6,19 @@ use std::sync::RwLock;
 use async_trait::async_trait;
 use portal_types::limits::DEFAULT_BUNDLE_KEY;
 use portal_types::{
-    BundleKey, ContentHash, CorpusDocumentMeta, CorpusPath, IncludePrefix, S3ObjectKey, Timestamp,
+    AbsoluteUrl, AssessmentRunSummary, BundleKey, ContentHash, CorpusDocumentMeta, CorpusPath,
+    GitCommitSha, IncludePrefix, ProjectArchitecture, ProjectAssessMessage, ProjectForge,
+    ProjectRecord, ProjectSlug, ProjectStatus, ProjectVerifyMessage, S3ObjectKey, Timestamp,
 };
+use serde::Deserialize;
 
 use crate::CoreError;
 use crate::ports::{
-    CacheInvalidator, Clock, CorpusStore, IndexStorage, ManifestObject, SigningKeyMaterial,
-    SigningKeyProvider,
+    CacheInvalidator, Clock, CompletedAssessmentUpdate, CorpusStore, CreateProjectOutcome,
+    IndexStorage, LeaseOutcome, ManifestObject, ProjectQueue, ProjectStore, RepoInspectResult,
+    RepoInspector, SigningKeyMaterial, SigningKeyProvider,
 };
+use crate::repo_url::parse_repo_url;
 
 /// Deterministic mutable clock for unit and integration tests.
 pub struct FixedClock {
@@ -400,5 +405,430 @@ impl CacheInvalidator for RecordingInvalidator {
             guard.push(path.to_owned());
         }
         Ok(())
+    }
+}
+
+const BUILTIN_SEED_PROJECTS_JSON: &str = include_str!("../../../config/seed-projects.json");
+
+#[derive(Debug, Deserialize)]
+struct SeedManifest {
+    projects: Vec<SeedProjectItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SeedProjectItem {
+    repo_url: String,
+    display_name: String,
+    summary: String,
+    architectures: Vec<ProjectArchitecture>,
+    techniques: Vec<String>,
+    features: Vec<String>,
+    methods: Vec<String>,
+    research_refs: Vec<CorpusPath>,
+    primary_language: Option<String>,
+    corpus_path: Option<CorpusPath>,
+}
+
+struct InMemoryProjectState {
+    projects: BTreeMap<ProjectSlug, ProjectRecord>,
+    repo_locks: BTreeMap<String, ProjectSlug>,
+    runs: BTreeMap<ProjectSlug, Vec<AssessmentRunSummary>>,
+    rate_limits: BTreeMap<String, u32>,
+}
+
+/// Deterministic in-memory [`ProjectStore`] implementing atomic repo locks, in-flight leases,
+/// rate-limit buckets, and run history for tests and local development.
+pub struct InMemoryProjectStore {
+    state: RwLock<InMemoryProjectState>,
+}
+
+impl Default for InMemoryProjectStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl InMemoryProjectStore {
+    /// Creates an empty in-memory project store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            state: RwLock::new(InMemoryProjectState {
+                projects: BTreeMap::new(),
+                repo_locks: BTreeMap::new(),
+                runs: BTreeMap::new(),
+                rate_limits: BTreeMap::new(),
+            }),
+        }
+    }
+
+    /// Populates the store with the curated seed projects from `config/seed-projects.json`.
+    pub fn seed_from_builtin_manifest(&self, now: &Timestamp) -> Result<usize, CoreError> {
+        let manifest: SeedManifest =
+            serde_json::from_str(BUILTIN_SEED_PROJECTS_JSON).map_err(|err| {
+                CoreError::Internal {
+                    message: format!("invalid builtin seed-projects.json: {err}"),
+                }
+            })?;
+        let mut inserted: usize = 0;
+        for item in manifest.projects {
+            let parsed = parse_repo_url(&item.repo_url)?;
+            let corpus_path = item.corpus_path;
+            let record = ProjectRecord {
+                slug: parsed.slug.clone(),
+                display_name: item.display_name,
+                summary: Some(item.summary),
+                forge: parsed.forge,
+                canonical_repo_url: parsed.canonical_repo_url,
+                clone_url: parsed.clone_url,
+                default_branch: Some("main".to_owned()),
+                last_assessed_commit: None,
+                latest_seen_commit: None,
+                corpus_path,
+                source_hash: None,
+                status: ProjectStatus::Ready,
+                status_reason: None,
+                assessment_lease_run_id: None,
+                assessment_lease_expires_at: None,
+                architectures: item.architectures,
+                techniques: item.techniques,
+                features: item.features,
+                methods: item.methods,
+                research_refs: item.research_refs,
+                primary_language: item.primary_language,
+                license: None,
+                submitted_at: now.clone(),
+                last_checked_at: Some(now.clone()),
+                last_assessed_at: Some(now.clone()),
+                updated_at: now.clone(),
+                assessment_count: 1,
+            };
+            self.insert_direct(record);
+            inserted = inserted.saturating_add(1);
+        }
+        assert!(inserted > 0);
+        Ok(inserted)
+    }
+
+    /// Directly inserts or replaces one [`ProjectRecord`] and its canonical URL lock.
+    pub fn insert_direct(&self, record: ProjectRecord) {
+        if let Ok(mut guard) = self.state.write() {
+            guard.repo_locks.insert(
+                record.canonical_repo_url.as_str().to_owned(),
+                record.slug.clone(),
+            );
+            guard.projects.insert(record.slug.clone(), record);
+        }
+    }
+}
+
+#[async_trait]
+impl ProjectStore for InMemoryProjectStore {
+    async fn get_project(&self, slug: &ProjectSlug) -> Result<Option<ProjectRecord>, CoreError> {
+        let guard = self.state.read().map_err(|_| CoreError::Internal {
+            message: "project store lock poisoned".to_owned(),
+        })?;
+        Ok(guard.projects.get(slug).cloned())
+    }
+
+    async fn list_projects(&self, limit: usize) -> Result<Vec<ProjectRecord>, CoreError> {
+        let guard = self.state.read().map_err(|_| CoreError::Internal {
+            message: "project store lock poisoned".to_owned(),
+        })?;
+        let mut items: Vec<ProjectRecord> = guard.projects.values().cloned().collect();
+        items.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.slug.cmp(&b.slug))
+        });
+        items.truncate(limit);
+        Ok(items)
+    }
+
+    async fn list_projects_by_status(
+        &self,
+        status: ProjectStatus,
+        limit: usize,
+    ) -> Result<Vec<ProjectRecord>, CoreError> {
+        let guard = self.state.read().map_err(|_| CoreError::Internal {
+            message: "project store lock poisoned".to_owned(),
+        })?;
+        let mut items: Vec<ProjectRecord> = guard
+            .projects
+            .values()
+            .filter(|rec| rec.status == status)
+            .cloned()
+            .collect();
+        items.sort_by(|a, b| {
+            a.last_checked_at
+                .cmp(&b.last_checked_at)
+                .then_with(|| a.slug.cmp(&b.slug))
+        });
+        items.truncate(limit);
+        Ok(items)
+    }
+
+    async fn create_project_if_absent(
+        &self,
+        record: &ProjectRecord,
+    ) -> Result<CreateProjectOutcome, CoreError> {
+        let mut guard = self.state.write().map_err(|_| CoreError::Internal {
+            message: "project store lock poisoned".to_owned(),
+        })?;
+        let url_key = record.canonical_repo_url.as_str().to_owned();
+        if let Some(existing) = guard.repo_locks.get(&url_key) {
+            return Ok(CreateProjectOutcome::AlreadyExists(existing.clone()));
+        }
+        if guard.projects.contains_key(&record.slug) {
+            return Ok(CreateProjectOutcome::AlreadyExists(record.slug.clone()));
+        }
+        guard.repo_locks.insert(url_key, record.slug.clone());
+        guard.projects.insert(record.slug.clone(), record.clone());
+        Ok(CreateProjectOutcome::Created(Box::new(record.clone())))
+    }
+
+    async fn try_acquire_assessment_lease(
+        &self,
+        slug: &ProjectSlug,
+        run_id: &str,
+        lease_expires_at: &Timestamp,
+        commit_sha: &GitCommitSha,
+        default_branch: &str,
+        now: &Timestamp,
+    ) -> Result<LeaseOutcome, CoreError> {
+        let mut guard = self.state.write().map_err(|_| CoreError::Internal {
+            message: "project store lock poisoned".to_owned(),
+        })?;
+        let Some(rec) = guard.projects.get_mut(slug) else {
+            return Err(CoreError::NotFound {
+                path: format!("projects/{slug}"),
+            });
+        };
+        if rec
+            .assessment_lease_expires_at
+            .as_ref()
+            .is_some_and(|exp| exp > now)
+            && rec.assessment_lease_run_id.as_deref() != Some(run_id)
+        {
+            return Ok(LeaseOutcome::AlreadyLeased);
+        }
+        rec.status = ProjectStatus::Assessing;
+        rec.status_reason = None;
+        rec.assessment_lease_run_id = Some(run_id.to_owned());
+        rec.assessment_lease_expires_at = Some(lease_expires_at.clone());
+        rec.latest_seen_commit = Some(commit_sha.clone());
+        rec.default_branch = Some(default_branch.to_owned());
+        rec.last_checked_at = Some(now.clone());
+        rec.updated_at = now.clone();
+        Ok(LeaseOutcome::Acquired)
+    }
+
+    async fn update_project_status(
+        &self,
+        slug: &ProjectSlug,
+        status: ProjectStatus,
+        reason: Option<&str>,
+        last_checked_at: &Timestamp,
+        clear_lease: bool,
+    ) -> Result<(), CoreError> {
+        let mut guard = self.state.write().map_err(|_| CoreError::Internal {
+            message: "project store lock poisoned".to_owned(),
+        })?;
+        let Some(rec) = guard.projects.get_mut(slug) else {
+            return Err(CoreError::NotFound {
+                path: format!("projects/{slug}"),
+            });
+        };
+        rec.status = status;
+        rec.status_reason = reason.map(str::to_owned);
+        rec.last_checked_at = Some(last_checked_at.clone());
+        rec.updated_at = last_checked_at.clone();
+        if clear_lease {
+            rec.assessment_lease_run_id = None;
+            rec.assessment_lease_expires_at = None;
+        }
+        Ok(())
+    }
+
+    async fn complete_project_assessment(
+        &self,
+        slug: &ProjectSlug,
+        update: &CompletedAssessmentUpdate,
+    ) -> Result<(), CoreError> {
+        let mut guard = self.state.write().map_err(|_| CoreError::Internal {
+            message: "project store lock poisoned".to_owned(),
+        })?;
+        let Some(rec) = guard.projects.get_mut(slug) else {
+            return Err(CoreError::NotFound {
+                path: format!("projects/{slug}"),
+            });
+        };
+        rec.display_name.clone_from(&update.output.display_name);
+        rec.summary = Some(update.output.summary.clone());
+        rec.architectures.clone_from(&update.output.architectures);
+        rec.techniques.clone_from(&update.output.techniques);
+        rec.features.clone_from(&update.output.features);
+        rec.methods.clone_from(&update.output.methods);
+        rec.research_refs.clone_from(&update.output.research_refs);
+        rec.primary_language
+            .clone_from(&update.output.primary_language);
+        rec.license.clone_from(&update.output.license);
+        rec.last_assessed_commit = Some(update.commit_sha.clone());
+        rec.latest_seen_commit = Some(update.commit_sha.clone());
+        rec.corpus_path = Some(update.corpus_path.clone());
+        rec.source_hash = Some(update.source_hash.clone());
+        rec.status = ProjectStatus::Ready;
+        rec.status_reason = None;
+        rec.assessment_lease_run_id = None;
+        rec.assessment_lease_expires_at = None;
+        rec.last_assessed_at = Some(update.completed_at.clone());
+        rec.updated_at = update.completed_at.clone();
+        rec.assessment_count = rec.assessment_count.saturating_add(1);
+        Ok(())
+    }
+
+    async fn record_assessment_run(&self, run: &AssessmentRunSummary) -> Result<(), CoreError> {
+        let mut guard = self.state.write().map_err(|_| CoreError::Internal {
+            message: "project store lock poisoned".to_owned(),
+        })?;
+        let entries = guard.runs.entry(run.slug.clone()).or_default();
+        entries.push(run.clone());
+        Ok(())
+    }
+
+    async fn list_recent_runs(
+        &self,
+        slug: &ProjectSlug,
+        limit: usize,
+    ) -> Result<Vec<AssessmentRunSummary>, CoreError> {
+        let guard = self.state.read().map_err(|_| CoreError::Internal {
+            message: "project store lock poisoned".to_owned(),
+        })?;
+        let mut runs = guard.runs.get(slug).cloned().unwrap_or_default();
+        runs.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        runs.truncate(limit);
+        Ok(runs)
+    }
+
+    async fn increment_rate_limit(
+        &self,
+        bucket_key: &str,
+        _ttl_epoch_seconds: u64,
+    ) -> Result<u32, CoreError> {
+        let mut guard = self.state.write().map_err(|_| CoreError::Internal {
+            message: "project store lock poisoned".to_owned(),
+        })?;
+        let entry = guard.rate_limits.entry(bucket_key.to_owned()).or_insert(0);
+        *entry = entry.saturating_add(1);
+        Ok(*entry)
+    }
+}
+
+/// Recording in-memory [`ProjectQueue`] for unit tests and local dev.
+pub struct InMemoryProjectQueue {
+    verify_messages: RwLock<Vec<(ProjectVerifyMessage, u32)>>,
+    assess_messages: RwLock<Vec<ProjectAssessMessage>>,
+}
+
+impl Default for InMemoryProjectQueue {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl InMemoryProjectQueue {
+    /// Creates an empty recording queue.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            verify_messages: RwLock::new(Vec::new()),
+            assess_messages: RwLock::new(Vec::new()),
+        }
+    }
+
+    /// Returns all recorded Stage-1 verification messages paired with their delay seconds.
+    #[must_use]
+    pub fn verify_messages(&self) -> Vec<(ProjectVerifyMessage, u32)> {
+        match self.verify_messages.read() {
+            Ok(guard) => guard.clone(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Returns all recorded Stage-2 FIFO assessment messages.
+    #[must_use]
+    pub fn assess_messages(&self) -> Vec<ProjectAssessMessage> {
+        match self.assess_messages.read() {
+            Ok(guard) => guard.clone(),
+            Err(_) => Vec::new(),
+        }
+    }
+}
+
+#[async_trait]
+impl ProjectQueue for InMemoryProjectQueue {
+    async fn enqueue_verify(
+        &self,
+        msg: &ProjectVerifyMessage,
+        delay_seconds: u32,
+    ) -> Result<(), CoreError> {
+        if let Ok(mut guard) = self.verify_messages.write() {
+            guard.push((msg.clone(), delay_seconds));
+        }
+        Ok(())
+    }
+
+    async fn enqueue_assess(&self, msg: &ProjectAssessMessage) -> Result<(), CoreError> {
+        if let Ok(mut guard) = self.assess_messages.write() {
+            guard.push(msg.clone());
+        }
+        Ok(())
+    }
+}
+
+/// Deterministic [`RepoInspector`] fake for Stage-1 verifier tests.
+pub struct FakeRepoInspector {
+    responses: RwLock<BTreeMap<String, RepoInspectResult>>,
+}
+
+impl Default for FakeRepoInspector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FakeRepoInspector {
+    /// Creates an empty fake inspector.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            responses: RwLock::new(BTreeMap::new()),
+        }
+    }
+
+    /// Registers a canned inspection outcome for one `clone_url`.
+    pub fn set_response(&self, clone_url: impl Into<String>, outcome: RepoInspectResult) {
+        if let Ok(mut guard) = self.responses.write() {
+            guard.insert(clone_url.into(), outcome);
+        }
+    }
+}
+
+#[async_trait]
+impl RepoInspector for FakeRepoInspector {
+    async fn inspect_remote(
+        &self,
+        clone_url: &AbsoluteUrl,
+        _forge: ProjectForge,
+    ) -> Result<RepoInspectResult, CoreError> {
+        let guard = self.responses.read().map_err(|_| CoreError::Internal {
+            message: "fake repo inspector lock poisoned".to_owned(),
+        })?;
+        Ok(guard
+            .get(clone_url.as_str())
+            .cloned()
+            .unwrap_or_else(|| RepoInspectResult::Rejected {
+                reason: "repository not found".to_owned(),
+            }))
     }
 }

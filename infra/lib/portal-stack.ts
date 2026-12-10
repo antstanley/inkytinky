@@ -5,6 +5,7 @@ import { CdnConstruct } from './cdn-construct.js';
 import { ComputeConstruct } from './compute-construct.js';
 import type { PortalStackConfig } from './config.js';
 import { IndexingConstruct } from './indexing-construct.js';
+import { ProjectsConstruct } from './projects-construct.js';
 import { StorageConstruct } from './storage-construct.js';
 
 /** Props for [`PortalStack`]. */
@@ -17,6 +18,7 @@ export interface PortalStackProps extends StackProps {
  */
 export class PortalStack extends Stack {
   public readonly storage: StorageConstruct;
+  public readonly projects: ProjectsConstruct;
   public readonly compute: ComputeConstruct;
   public readonly indexing: IndexingConstruct;
   public readonly cdn: CdnConstruct;
@@ -29,9 +31,16 @@ export class PortalStack extends Stack {
       envName: config.envName,
     });
 
+    this.projects = new ProjectsConstruct(this, 'Projects', {
+      config,
+      corpusDataBucket: this.storage.corpusDataBucket,
+    });
+
     this.compute = new ComputeConstruct(this, 'Compute', {
       config,
       corpusDataBucket: this.storage.corpusDataBucket,
+      projectsTable: this.projects.projectsTable,
+      projectVerifyQueue: this.projects.verifyQueue,
     });
 
     this.indexing = new IndexingConstruct(this, 'Indexing', {
@@ -82,6 +91,22 @@ export class PortalStack extends Stack {
     new CfnOutput(this, 'IndexerFunctionName', {
       value: this.compute.indexerLambda.functionName,
       description: 'Rust Indexer Lambda name for manual rebuild invocations',
+    });
+    new CfnOutput(this, 'ProjectsTableName', {
+      value: this.projects.projectsTable.tableName,
+      description: 'DynamoDB single-table index for tracked Inkling 2 Mini projects',
+    });
+    new CfnOutput(this, 'ProjectVerifyQueueUrl', {
+      value: this.projects.verifyQueue.queueUrl,
+      description: 'Stage-1 non-LLM verification SQS queue URL',
+    });
+    new CfnOutput(this, 'ProjectAssessQueueUrl', {
+      value: this.projects.assessQueue.queueUrl,
+      description: 'Stage-2 nanus Lambda microVM FIFO queue URL',
+    });
+    new CfnOutput(this, 'ProjectWatcherFunctionName', {
+      value: this.projects.watcherLambda.functionName,
+      description: 'Stage-3 daily project refresh watcher Lambda name',
     });
   }
 }

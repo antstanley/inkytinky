@@ -5,6 +5,7 @@
     label?: string;
     submitLabel?: string;
     inputId?: string;
+    compact?: boolean;
     onValueChange?: (next: string) => void;
     onSubmit?: (query: string) => void;
   }
@@ -15,6 +16,7 @@
     label = 'Search inkytinky research corpus',
     submitLabel = 'Search',
     inputId = 'portal-search-input',
+    compact = false,
     onValueChange,
     onSubmit,
   }: Props = $props();
@@ -32,7 +34,7 @@
   }
 </script>
 
-<form class="search-form" role="search" onsubmit={handleSubmit}>
+<form class="search-form" class:compact role="search" onsubmit={handleSubmit}>
   <label class="sr-only" for={inputId}>{label}</label>
   <div class="input-wrap">
     <input
@@ -106,5 +108,32 @@
 
   .submit-btn:hover {
     background-color: var(--surface-hover);
+  }
+
+  .search-form.compact {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .search-form.compact .input-wrap {
+    flex: 1 1 auto;
+  }
+
+  .search-form.compact input[type='search'] {
+    min-height: 34px;
+    padding: 4px 30px 4px 10px;
+    font-size: 0.8125rem;
+  }
+
+  .search-form.compact .shortcut-hint {
+    right: 8px;
+    padding: 0 5px;
+    font-size: 0.7rem;
+  }
+
+  .search-form.compact .submit-btn {
+    min-height: 34px;
+    padding: 0 12px;
+    font-size: 0.78rem;
   }
 </style>

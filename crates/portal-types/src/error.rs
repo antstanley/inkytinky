@@ -61,6 +61,18 @@ pub enum TypeError {
         /// Explanation of which invariant failed.
         reason: &'static str,
     },
+    /// Input failed `ProjectSlug` validation.
+    #[error("invalid project slug: {reason}")]
+    InvalidProjectSlug {
+        /// Explanation of which invariant failed.
+        reason: &'static str,
+    },
+    /// Input failed `GitCommitSha` validation.
+    #[error("invalid git commit sha: {reason}")]
+    InvalidCommitSha {
+        /// Explanation of which invariant failed.
+        reason: &'static str,
+    },
     /// Input failed aggregate DTO bounds validation.
     #[error("invalid request bounds: {reason}")]
     InvalidBounds {

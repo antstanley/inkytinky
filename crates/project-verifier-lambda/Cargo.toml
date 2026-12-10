@@ -1,0 +1,29 @@
+[package]
+name = "project-verifier-lambda"
+description = "Stage-1 non-LLM AWS Lambda verifying repository URLs, SSRF safety, Git Smart HTTP HEAD refs, and in-flight deduplication leases."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "project-verifier-lambda"
+path = "src/main.rs"
+
+[dependencies]
+async-trait.workspace = true
+aws_lambda_events.workspace = true
+lambda_runtime.workspace = true
+portal-aws.workspace = true
+portal-core.workspace = true
+portal-types.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

@@ -12,7 +12,7 @@ workspace = true
 
 [features]
 default = []
-local-dev = ["dep:async-trait", "dep:blake3", "dep:rand", "dep:rsa"]
+local-dev = ["dep:async-trait", "dep:rand", "dep:rsa"]
 
 [[bin]]
 name = "api-lambda"
@@ -25,7 +25,7 @@ required-features = ["local-dev"]
 
 [dependencies]
 async-trait = { workspace = true, optional = true }
-blake3 = { workspace = true, optional = true }
+blake3.workspace = true
 http.workspace = true
 lambda_http.workspace = true
 percent-encoding.workspace = true

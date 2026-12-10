@@ -1,8 +1,8 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import InklingBanner from '#lib/components/InklingBanner.svelte';
+  import ProjectMatrixDashboard from '#lib/components/ProjectMatrixDashboard.svelte';
   import SearchBar from '#lib/components/SearchBar.svelte';
-  import { searchClient } from '#lib/search/client.svelte.ts';
   import {
     COLLECTION_SHORTCUTS,
     SEED_DOCUMENTS,
@@ -23,44 +23,36 @@
 </svelte:head>
 
 <div class="home-stack">
+  <section class="corpus-search-bar" aria-label="Search the research corpus">
+    <div class="compact-search-box">
+      <SearchBar
+        value={query}
+        compact
+        inputId="home-search-input"
+        placeholder="Search research corpus…"
+        onValueChange={(next) => {
+          query = next;
+        }}
+        onSubmit={submitSearch}
+      />
+    </div>
+
+    <nav class="collections-strip" aria-label="Collection filter shortcuts">
+      {#each COLLECTION_SHORTCUTS as col (col.id)}
+        <a
+          class="collection-chip"
+          href="/search?path_glob={encodeURIComponent(col.pathGlob)}"
+          title={col.description}
+        >
+          {col.label}
+        </a>
+      {/each}
+    </nav>
+  </section>
+
   <InklingBanner />
 
-  <section class="search-dock" aria-label="Search the research graph">
-    <SearchBar
-      value={query}
-      inputId="home-search-input"
-      onValueChange={(next) => {
-        query = next;
-      }}
-      onSubmit={submitSearch}
-    />
-
-    <div class="strip-row">
-      <div class="stage-indicator" aria-live="polite">
-        {#if searchClient.stage === 'regions_ready'}
-          <span class="tone-verified">✓ Stage 2: regions ready (full body + metadata search)</span>
-        {:else if searchClient.stage === 'meta_ready'}
-          <span class="tone-warning">▲ Stage 1: meta ready (hydrating body regions…)</span>
-        {:else if searchClient.stage === 'error'}
-          <span class="tone-danger">✕ Search index error: {searchClient.workerError ?? 'failed to load'}</span>
-        {:else}
-          <span class="tone-neutral">▲ Hydrating browser OKF index…</span>
-        {/if}
-      </div>
-
-      <nav class="collections-strip" aria-label="Collection filter shortcuts">
-        {#each COLLECTION_SHORTCUTS as col (col.id)}
-          <a
-            class="collection-chip"
-            href="/search?path_glob={encodeURIComponent(col.pathGlob)}"
-            title={col.description}
-          >
-            {col.label}
-          </a>
-        {/each}
-      </nav>
-    </div>
-  </section>
+  <ProjectMatrixDashboard />
 
   <section class="seeds-section" aria-labelledby="seeds-heading">
     <div class="section-header">
@@ -96,61 +88,38 @@
     gap: 16px;
   }
 
-  .search-dock {
-    background-color: var(--surface-banner);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    padding: 18px 20px;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-
-  .strip-row {
+  .corpus-search-bar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px 16px;
+    gap: 10px 16px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-subtle);
   }
 
-  .stage-indicator {
-    font-family: var(--font-mono);
-    font-size: 0.78rem;
-  }
-
-  .tone-verified {
-    color: var(--status-verified);
-  }
-
-  .tone-warning {
-    color: var(--status-warning);
-  }
-
-  .tone-danger {
-    color: var(--status-danger);
-  }
-
-  .tone-neutral {
-    color: var(--ink-secondary);
+  .compact-search-box {
+    flex: 0 1 380px;
+    width: 100%;
+    max-width: 380px;
   }
 
   .collections-strip {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 6px;
   }
 
   .collection-chip {
     display: inline-flex;
     align-items: center;
-    min-height: 36px;
-    padding: 4px 12px;
+    min-height: 30px;
+    padding: 2px 10px;
     background-color: var(--surface-panel);
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-sm);
     font-family: var(--font-mono);
-    font-size: 0.78rem;
+    font-size: 0.74rem;
     color: var(--ink-primary);
     text-decoration: none;
     transition: background-color 120ms ease-out, color 120ms ease-out;

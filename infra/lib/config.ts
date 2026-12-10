@@ -18,6 +18,18 @@ export const SQS_VISIBILITY_TIMEOUT_SECONDS = 300;
 export const SQS_FIFO_BATCH_SIZE_MAX = 10;
 export const SQS_MAX_RECEIVE_COUNT = 5;
 export const SHARD_RETIRED_EXPIRY_DAYS = 1;
+export const PROJECT_VERIFY_LAMBDA_MEMORY_MIB = 512;
+export const PROJECT_VERIFY_LAMBDA_TIMEOUT_SECONDS = 30;
+export const PROJECT_VERIFY_VISIBILITY_TIMEOUT_SECONDS = 180;
+export const PROJECT_VERIFY_BATCH_SIZE_MAX = 5;
+export const PROJECT_ASSESS_LAMBDA_MEMORY_MIB = 3_072;
+export const PROJECT_ASSESS_EPHEMERAL_STORAGE_MIB = 4_096;
+export const PROJECT_ASSESS_LAMBDA_TIMEOUT_SECONDS = 900;
+export const PROJECT_ASSESS_VISIBILITY_TIMEOUT_SECONDS = 1_080;
+export const PROJECT_ASSESS_MAX_CONCURRENCY = 3;
+export const PROJECT_ASSESS_MAX_RECEIVE_COUNT = 3;
+export const PROJECT_WATCHER_LAMBDA_MEMORY_MIB = 256;
+export const PROJECT_WATCHER_LAMBDA_TIMEOUT_SECONDS = 60;
 
 const NonEmptyStringSchema = v.pipe(v.string(), v.trim(), v.minLength(1));
 const DnsHostnameSchema = v.pipe(
@@ -80,6 +92,18 @@ const PortalStackConfigSchema = v.strictObject({
   ),
   apiLambdaCodeDir: v.optional(NonEmptyStringSchema),
   indexerLambdaCodeDir: v.optional(NonEmptyStringSchema),
+  projectVerifierLambdaCodeDir: v.optional(NonEmptyStringSchema),
+  projectWatcherLambdaCodeDir: v.optional(NonEmptyStringSchema),
+  projectAssessorImageDir: v.optional(NonEmptyStringSchema),
+  nanusLlmSecretArn: v.optional(
+    v.pipe(NonEmptyStringSchema, v.regex(/^arn:aws:secretsmanager:[a-z0-9-]+:\d{12}:secret:.+$/)),
+    'arn:aws:secretsmanager:us-east-1:000000000000:secret:inkling-nanus-llm-key-placeholder',
+  ),
+  nanusProvider: v.optional(NonEmptyStringSchema, 'anthropic'),
+  nanusModel: v.optional(NonEmptyStringSchema, 'claude-sonnet-4-20250514'),
+  nanusBaseUrl: v.optional(NonEmptyStringSchema),
+  nanusContextMode: v.optional(v.picklist(['managed', 'legacy']), 'managed'),
+  nanusStreamUsage: v.optional(v.picklist(['true', 'false']), 'true'),
 });
 
 /** Validated deployment configuration for [`PortalStack`]. */

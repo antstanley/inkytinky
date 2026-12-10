@@ -1,0 +1,120 @@
+import { describe, expect, it } from 'vite-plus/test';
+import { getProjectMatrix, submitProject } from '#lib/api/client.ts';
+import { parseClientRepoUrl } from '#lib/projects/url.ts';
+
+describe('parseClientRepoUrl', () => {
+  it('parses canonical GitHub, GitLab, Bitbucket, and Tangled HTTPS URLs', () => {
+    const gh = parseClientRepoUrl('https://github.com/antstanley/inky-lambda/');
+    expect(gh.ok).toBe(true);
+    if (gh.ok) {
+      expect(gh.preview.forge).toBe('github');
+      expect(gh.preview.canonicalUrl).toBe('https://github.com/antstanley/inky-lambda');
+      expect(gh.preview.slugPreview).toBe('github-antstanley-inky-lambda');
+    }
+
+    const gl = parseClientRepoUrl('https://gitlab.com/team/sub/inkling-kernels.git');
+    expect(gl.ok).toBe(true);
+    if (gl.ok) {
+      expect(gl.preview.forge).toBe('gitlab');
+      expect(gl.preview.canonicalUrl).toBe('https://gitlab.com/team/sub/inkling-kernels');
+    }
+
+    const bb = parseClientRepoUrl('https://bitbucket.org/org/inkling-bench');
+    expect(bb.ok).toBe(true);
+    if (bb.ok) {
+      expect(bb.preview.forge).toBe('bitbucket');
+    }
+
+    const tg = parseClientRepoUrl('https://tangled.sh/@alice.bsky.social/inky-metal');
+    expect(tg.ok).toBe(true);
+    if (tg.ok) {
+      expect(tg.preview.forge).toBe('tangled');
+      expect(tg.preview.canonicalUrl).toBe('https://tangled.org/@alice.bsky.social/inky-metal');
+    }
+  });
+
+  it('rejects non-HTTPS schemes, disallowed hosts, credentials, and subpaths', () => {
+    for (const bad of [
+      '',
+      'http://github.com/antstanley/inky-lambda',
+      'ssh://git@github.com/antstanley/inky-lambda.git',
+      'https://user:pass@github.com/antstanley/inky-lambda',
+      'https://github.com.evil.tld/a/b',
+      'https://github.com/antstanley/inky-lambda?tab=readme',
+      'https://github.com/antstanley/inky-lambda/tree/main',
+      'https://github.com/antstanley/../secret',
+    ]) {
+      expect(parseClientRepoUrl(bad).ok).toBe(false);
+    }
+  });
+});
+
+describe('Projects API client validation', () => {
+  it('parses valid matrix responses and preserves 409 conflict slug details', async () => {
+    const matrixFetch: typeof globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          projects: [
+            {
+              slug: 'github-antstanley-inky-lambda',
+              display_name: 'inky-lambda',
+              summary: 'Hand-fused Rust and CUDA engine.',
+              forge: 'github',
+              canonical_repo_url: 'https://github.com/antstanley/inky-lambda',
+              status: 'ready',
+              architectures: ['cuda'],
+              techniques: ['kv-cartridges'],
+              features: ['serverless-cold-start'],
+              methods: ['looped-moe-routing'],
+              research_refs: ['notes/article/inkling-ikv.md'],
+              updated_at: '2026-12-10T10:00:00Z',
+            },
+          ],
+          architectures: [{ architecture: 'cuda', count: 1 }],
+          dimensions: [
+            {
+              id: 'technique:kv-cartridges',
+              kind: 'technique',
+              label: 'Pre-processed KV Cartridges',
+              corpus_path: 'notes/article/inkling-ikv.md',
+              project_count: 1,
+            },
+          ],
+          cells: [
+            {
+              project_slug: 'github-antstanley-inky-lambda',
+              dimension_id: 'technique:kv-cartridges',
+            },
+          ],
+          selected_architectures: ['cuda'],
+          generated_at: '2026-12-10T10:00:00Z',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+
+    const matrixRes = await getProjectMatrix(['cuda'], { fetch: matrixFetch });
+    expect(matrixRes.ok).toBe(true);
+    if (matrixRes.ok) {
+      expect(matrixRes.value.dimensions[0]?.corpus_path).toBe('notes/article/inkling-ikv.md');
+    }
+
+    const dupFetch: typeof globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          code: 'conflict',
+          message: "repository is already tracked under project 'github-antstanley-inky-lambda'",
+          details: { slug: 'github-antstanley-inky-lambda' },
+        }),
+        { status: 409, headers: { 'content-type': 'application/json' } },
+      );
+
+    const dupRes = await submitProject('https://github.com/antstanley/inky-lambda', {
+      fetch: dupFetch,
+    });
+    expect(dupRes.ok).toBe(false);
+    if (!dupRes.ok) {
+      expect(dupRes.error.code).toBe('conflict');
+      expect(dupRes.error.details?.['slug']).toBe('github-antstanley-inky-lambda');
+    }
+  });
+});

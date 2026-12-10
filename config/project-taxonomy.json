@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-10T00:00:00Z",
+  "terms": [
+    {
+      "id": "kv-cartridges",
+      "kind": "technique",
+      "label": "Pre-processed KV Cartridges",
+      "aliases": ["ikv", "kv cartridge", "kv-cartridge", "pre-encoded cartridges", "file-level kv reuse"],
+      "corpus_path": "notes/article/inkling-ikv.md",
+      "description": "Reusable pre-encoded KV cache artifacts loaded directly across requests or cold starts."
+    },
+    {
+      "id": "sparse-kv-paging",
+      "kind": "technique",
+      "label": "Sparse KV Paging",
+      "aliases": ["walsh-hadamard", "walsh hadamard", "sparse paging", "kv paging", "sparse kv"],
+      "corpus_path": "notes/article/inkling-ikv.md",
+      "description": "Walsh-Hadamard or importance-gated sparse KV cache paging for long-context efficiency."
+    },
+    {
+      "id": "hybrid-swa-nope",
+      "kind": "technique",
+      "label": "Hybrid SWA + Global-NoPE Attention",
+      "aliases": ["sliding-window-attention", "global-nope", "swa", "nope", "sliding window", "hybrid attention"],
+      "corpus_path": "notes/web/inkling-model-card.md",
+      "description": "Exploits Inkling 2 Mini's sliding-window and position-independent Global-NoPE attention layers."
+    },
+    {
+      "id": "kv-quantization",
+      "kind": "technique",
+      "label": "Low-Bit KV Quantization",
+      "aliases": ["kv quant", "fp8 kv", "int4 kv", "int8 kv", "kv cache quantization", "kv-compression"],
+      "corpus_path": "notes/web/kvpress.md",
+      "description": "Quantized or compressed key-value tensors to shrink long-context memory footprints."
+    },
+    {
+      "id": "weight-quantization",
+      "kind": "technique",
+      "label": "Weight Quantization (GGUF / Q4 / Q8)",
+      "aliases": ["gguf", "q4_k_m", "q8_0", "fp4", "awq", "gptq", "quantized weights"],
+      "corpus_path": "notes/web/gguf.md",
+      "description": "Low-bit weight quantization formats such as GGUF, Q4/Q8, or FP4 for consumer and edge hardware."
+    },
+    {
+      "id": "prefix-caching",
+      "kind": "technique",
+      "label": "Prefix & Shared Context Caching",
+      "aliases": ["radix attention", "prefix cache", "shared prefix", "prompt caching", "kv reuse"],
+      "corpus_path": "notes/web/vllm-prefix-caching.md",
+      "description": "Reuses shared system prompt or document KV blocks across concurrent agent lanes."
+    },
+    {
+      "id": "fused-metal-kernels",
+      "kind": "technique",
+      "label": "Custom Fused Metal Kernels",
+      "aliases": ["metal shaders", "metal kernel tuning", "apple silicon kernels", "msl kernels"],
+      "corpus_path": "notes/github/erisinky.md",
+      "description": "Hand-tuned Metal Shading Language kernels for Apple Silicon prefill and token decode."
+    },
+    {
+      "id": "fused-cuda-kernels",
+      "kind": "technique",
+      "label": "Hand-Fused CUDA Kernels",
+      "aliases": ["cuda kernels", "custom cuda", "fused gemm", "ptx kernels", "triton kernels"],
+      "corpus_path": "notes/web/nvidia-matmul.md",
+      "description": "Custom fused CUDA or Triton GPU kernels minimizing global memory bandwidth traffic."
+    },
+    {
+      "id": "flash-attention",
+      "kind": "technique",
+      "label": "Memory-Efficient / Flash Attention",
+      "aliases": ["flashattention", "flash-attn", "fa2", "fa3", "tiled attention"],
+      "corpus_path": "notes/web/xformers.md",
+      "description": "IO-aware tiled attention avoiding quadratic HBM materialization."
+    },
+    {
+      "id": "kv-tiering-offload",
+      "kind": "method",
+      "label": "Tiered VRAM / RAM / Disk KV Offloading",
+      "aliases": ["kv offload", "vram offload", "kv tiering", "lmcache", "cpu offload"],
+      "corpus_path": "notes/web/lmcache-docs.md",
+      "description": "Spills and prefetches KV cache pages across GPU VRAM, host RAM, or NVMe/object storage."
+    },
+    {
+      "id": "mmap-weights",
+      "kind": "method",
+      "label": "Memory-Mapped Weight Loading",
+      "aliases": ["mmap", "mmap gguf", "zero-copy weights", "memory mapped"],
+      "corpus_path": "notes/web/gguf.md",
+      "description": "Zero-copy memory-mapped model weights for fast startup and shared unified memory."
+    },
+    {
+      "id": "looped-moe-routing",
+      "kind": "method",
+      "label": "Looped Transformer MoE Routing",
+      "aliases": ["moe", "mixture of experts", "looped transformer", "recurrent depth", "expert routing"],
+      "corpus_path": "notes/web/inkling-model-card.md",
+      "description": "Optimized execution of Inkling 2 Mini's looped transformer passes and sparse MoE experts."
+    },
+    {
+      "id": "correctness-gated-tuning",
+      "kind": "method",
+      "label": "Correctness-Gated Kernel Tuning",
+      "aliases": ["numerical verification", "correctness gating", "tolerance gating", "kernel verification"],
+      "corpus_path": "notes/web/triton.md",
+      "description": "Automated kernel optimization verified against reference numerical tolerances before adoption."
+    },
+    {
+      "id": "multi-lane-parallelism",
+      "kind": "feature",
+      "label": "Multi-Lane Parallel Agent Inference",
+      "aliases": ["parallel lanes", "batch agent", "multi-agent", "concurrent lanes", "continuous batching"],
+      "corpus_path": "notes/web/vllm.md",
+      "description": "Runs multiple concurrent inference lanes tailored to autonomous background agent workloads."
+    },
+    {
+      "id": "serverless-cold-start",
+      "kind": "feature",
+      "label": "Serverless / Spot GPU Cold-Start Optimization",
+      "aliases": ["lambda gpu", "aws lambda", "spot gpu", "fast cold start", "serverless inference"],
+      "corpus_path": "notes/web/aws-ec2-p4.md",
+      "description": "Targets ephemeral cloud GPU instances (AWS Lambda Managed GPU / EC2 spot) with rapid startup."
+    },
+    {
+      "id": "unified-memory-local",
+      "kind": "feature",
+      "label": "Apple Silicon Unified Memory Scaling",
+      "aliases": ["apple silicon", "m3 max", "m5 max", "unified memory", "local mac"],
+      "corpus_path": "notes/github/erisinky.md",
+      "description": "Designed around high-bandwidth Apple Silicon unified memory pools (64 GB to 128 GB+)."
+    },
+    {
+      "id": "llama-cpp-backend",
+      "kind": "feature",
+      "label": "llama.cpp Runtime Integration",
+      "aliases": ["llama.cpp", "ggml", "llamacpp"],
+      "corpus_path": "notes/web/llama-cpp.md",
+      "description": "Builds upon or extends llama.cpp and ggml kernels for portable inference."
+    }
+  ]
+}

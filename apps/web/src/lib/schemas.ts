@@ -7,6 +7,9 @@ import * as v from 'valibot';
 import {
   CORPUS_PATH_BYTES_MAX,
   PRESIGN_BATCH_ITEMS_MAX,
+  PROJECTS_LIST_MAX,
+  PROJECT_RECENT_RUNS_MAX,
+  PROJECT_SLUG_BYTES_MAX,
   PUBLIC_MANIFEST_URL,
 } from '#lib/limits.ts';
 
@@ -215,7 +218,176 @@ export interface AppError {
   readonly message: string;
   readonly status?: number;
   readonly request_id?: string;
+  readonly details?: Record<string, unknown>;
 }
+
+/** Allowlisted Git hosting forges for tracked Inkling projects. */
+export const ProjectForgeSchema = v.picklist(['github', 'gitlab', 'bitbucket', 'tangled']);
+export type ProjectForge = v.InferOutput<typeof ProjectForgeSchema>;
+
+/** Deterministic URL-safe project slug. */
+export const ProjectSlugSchema = v.pipe(
+  v.string(),
+  v.minLength(3),
+  v.maxLength(PROJECT_SLUG_BYTES_MAX),
+  v.regex(/^[a-z0-9][a-z0-9-]{1,126}[a-z0-9]$/),
+);
+
+/** Project assessment lifecycle status. */
+export const ProjectStatusSchema = v.picklist([
+  'queued',
+  'verifying',
+  'assessing',
+  'ready',
+  'rejected',
+  'failed',
+]);
+export type ProjectStatus = v.InferOutput<typeof ProjectStatusSchema>;
+
+/** Canonical compute platform / architecture label. */
+export const ProjectArchitectureSchema = v.picklist([
+  'cuda',
+  'metal',
+  'cpu',
+  'vulkan',
+  'webgpu',
+  'rocm',
+  'tpu',
+  'mlx',
+  'other',
+]);
+export type ProjectArchitecture = v.InferOutput<typeof ProjectArchitectureSchema>;
+
+/** Matrix axis category. */
+const MatrixDimensionKindSchema = v.picklist(['technique', 'feature', 'method', 'research']);
+export type MatrixDimensionKind = v.InferOutput<typeof MatrixDimensionKindSchema>;
+
+/** Assessment trigger source. */
+const AssessmentTriggerSchema = v.picklist(['submission', 'daily_refresh', 'manual']);
+
+/** 40-char lowercase hex git commit SHA. */
+const GitCommitShaSchema = v.pipe(v.string(), v.regex(/^[0-9a-f]{40}$/));
+
+/** Full canonical DynamoDB `ProjectRecord`. */
+const ProjectRecordSchema = v.strictObject({
+  slug: ProjectSlugSchema,
+  display_name: NonEmptyStringSchema,
+  summary: v.optional(NonEmptyStringSchema),
+  forge: ProjectForgeSchema,
+  canonical_repo_url: AbsoluteUrlSchema,
+  clone_url: AbsoluteUrlSchema,
+  default_branch: v.optional(NonEmptyStringSchema),
+  last_assessed_commit: v.optional(GitCommitShaSchema),
+  latest_seen_commit: v.optional(GitCommitShaSchema),
+  corpus_path: v.optional(CorpusPathSchema),
+  source_hash: v.optional(ContentHashSchema),
+  status: ProjectStatusSchema,
+  status_reason: v.optional(NonEmptyStringSchema),
+  assessment_lease_run_id: v.optional(NonEmptyStringSchema),
+  assessment_lease_expires_at: v.optional(TimestampSchema),
+  architectures: v.array(ProjectArchitectureSchema),
+  techniques: v.array(NonEmptyStringSchema),
+  features: v.array(NonEmptyStringSchema),
+  methods: v.array(NonEmptyStringSchema),
+  research_refs: v.array(CorpusPathSchema),
+  primary_language: v.optional(NonEmptyStringSchema),
+  license: v.optional(NonEmptyStringSchema),
+  submitted_at: TimestampSchema,
+  last_checked_at: v.optional(TimestampSchema),
+  last_assessed_at: v.optional(TimestampSchema),
+  updated_at: TimestampSchema,
+  assessment_count: v.pipe(v.number(), v.integer(), v.minValue(0)),
+});
+
+/** Compact project summary used in directory and matrix views. */
+const ProjectSummarySchema = v.strictObject({
+  slug: ProjectSlugSchema,
+  display_name: NonEmptyStringSchema,
+  summary: v.optional(NonEmptyStringSchema),
+  forge: ProjectForgeSchema,
+  canonical_repo_url: AbsoluteUrlSchema,
+  corpus_path: v.optional(CorpusPathSchema),
+  status: ProjectStatusSchema,
+  architectures: v.array(ProjectArchitectureSchema),
+  techniques: v.array(NonEmptyStringSchema),
+  features: v.array(NonEmptyStringSchema),
+  methods: v.array(NonEmptyStringSchema),
+  research_refs: v.array(CorpusPathSchema),
+  primary_language: v.optional(NonEmptyStringSchema),
+  last_assessed_commit: v.optional(GitCommitShaSchema),
+  last_assessed_at: v.optional(TimestampSchema),
+  updated_at: TimestampSchema,
+});
+export type ProjectSummary = v.InferOutput<typeof ProjectSummarySchema>;
+
+/** Per-architecture count summary. */
+const ArchitectureCountSchema = v.strictObject({
+  architecture: ProjectArchitectureSchema,
+  count: v.pipe(v.number(), v.integer(), v.minValue(0)),
+});
+
+/** Audit record for one verification or assessment run. */
+const AssessmentRunSummarySchema = v.strictObject({
+  run_id: NonEmptyStringSchema,
+  slug: ProjectSlugSchema,
+  trigger: AssessmentTriggerSchema,
+  status: ProjectStatusSchema,
+  commit_sha: v.optional(GitCommitShaSchema),
+  duration_ms: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  error_code: v.optional(ErrorCodeSchema),
+  message: v.optional(NonEmptyStringSchema),
+  started_at: TimestampSchema,
+  completed_at: v.optional(TimestampSchema),
+});
+
+/** Response payload for `GET /api/v1/projects`. */
+export const ProjectListResponseSchema = v.strictObject({
+  projects: v.pipe(v.array(ProjectSummarySchema), v.maxLength(PROJECTS_LIST_MAX)),
+  total_count: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  architectures: v.array(ArchitectureCountSchema),
+  generated_at: TimestampSchema,
+});
+export type ProjectListResponse = v.InferOutput<typeof ProjectListResponseSchema>;
+
+/** Response payload for `GET /api/v1/projects/{slug}`. */
+export const ProjectDetailResponseSchema = v.strictObject({
+  project: ProjectRecordSchema,
+  recent_runs: v.pipe(v.array(AssessmentRunSummarySchema), v.maxLength(PROJECT_RECENT_RUNS_MAX)),
+});
+export type ProjectDetailResponse = v.InferOutput<typeof ProjectDetailResponseSchema>;
+
+/** One technique/feature/method/research axis row in the Home ecosystem matrix. */
+const MatrixDimensionSchema = v.strictObject({
+  id: NonEmptyStringSchema,
+  kind: MatrixDimensionKindSchema,
+  label: NonEmptyStringSchema,
+  corpus_path: v.optional(CorpusPathSchema),
+  project_count: v.pipe(v.number(), v.integer(), v.minValue(1)),
+});
+
+/** Sparse cell coordinate in the Home ecosystem matrix. */
+const MatrixCellSchema = v.strictObject({
+  project_slug: ProjectSlugSchema,
+  dimension_id: NonEmptyStringSchema,
+});
+
+/** Response payload for `GET /api/v1/projects/matrix`. */
+export const ProjectMatrixResponseSchema = v.strictObject({
+  projects: v.pipe(v.array(ProjectSummarySchema), v.maxLength(PROJECTS_LIST_MAX)),
+  architectures: v.array(ArchitectureCountSchema),
+  dimensions: v.array(MatrixDimensionSchema),
+  cells: v.array(MatrixCellSchema),
+  selected_architectures: v.array(ProjectArchitectureSchema),
+  generated_at: TimestampSchema,
+});
+export type ProjectMatrixResponse = v.InferOutput<typeof ProjectMatrixResponseSchema>;
+
+/** Response payload for `POST /api/v1/projects`. */
+export const SubmitProjectResponseSchema = v.strictObject({
+  project: ProjectRecordSchema,
+  already_existed: v.boolean(),
+});
+export type SubmitProjectResponse = v.InferOutput<typeof SubmitProjectResponseSchema>;
 
 /** Explicit Result union so expected boundary errors never escape as untyped exceptions. */
 export type Result<T, E = AppError> =

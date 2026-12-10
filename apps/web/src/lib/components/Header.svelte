@@ -88,6 +88,13 @@
     <nav class="primary-nav" aria-label="Primary navigation">
       <a
         class="nav-link"
+        href="/projects"
+        aria-current={isNavActive('/projects') ? 'page' : undefined}
+      >
+        Projects
+      </a>
+      <a
+        class="nav-link"
         href="/search"
         aria-current={isNavActive('/search') ? 'page' : undefined}
       >

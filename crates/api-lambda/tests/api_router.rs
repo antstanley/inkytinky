@@ -10,15 +10,19 @@ use api_lambda::router::ApiRouter;
 use http::Method;
 use lambda_http::{Body, Request};
 use portal_core::fakes::{
-    FixedClock, InMemoryCorpusStore, InMemoryIndexStorage, StaticKeyProvider,
+    FixedClock, InMemoryCorpusStore, InMemoryIndexStorage, InMemoryProjectQueue,
+    InMemoryProjectStore, StaticKeyProvider,
 };
 use portal_core::presign_service::PresignService;
+use portal_core::project_service::{ProjectRateLimits, ProjectService};
 use portal_core::signer::verify_signed_url;
 use portal_core::status_service::StatusService;
+use portal_core::taxonomy::TaxonomyCatalog;
 use portal_types::limits::{API_REQUEST_BODY_BYTES_MAX, SIGNED_URL_TTL_SECONDS_DEFAULT};
 use portal_types::{
     BatchPresignResponse, BatchPresignStatus, CorpusPath, ErrorCode, ErrorEnvelope, HealthResponse,
-    PresignResponse, Timestamp,
+    PresignResponse, ProjectDetailResponse, ProjectListResponse, ProjectMatrixResponse,
+    SubmitProjectResponse, Timestamp,
 };
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -45,8 +49,14 @@ fn test_rsa_pems() -> &'static (String, String) {
     })
 }
 
-fn build_test_router()
--> ApiRouter<InMemoryCorpusStore, InMemoryIndexStorage, StaticKeyProvider, FixedClock> {
+fn build_test_router() -> ApiRouter<
+    InMemoryCorpusStore,
+    InMemoryIndexStorage,
+    StaticKeyProvider,
+    FixedClock,
+    InMemoryProjectStore,
+    InMemoryProjectQueue,
+> {
     let (priv_pem, _) = test_rsa_pems();
     let now = Timestamp::parse("2026-12-05T12:00:00Z").unwrap();
     let corpus = Arc::new(InMemoryCorpusStore::new());
@@ -61,7 +71,7 @@ fn build_test_router()
         priv_pem,
         TEST_ORIGIN_SECRET,
     ));
-    let clock = Arc::new(FixedClock::new(now));
+    let clock = Arc::new(FixedClock::new(now.clone()));
     let presign = PresignService::new(
         corpus,
         Arc::clone(&keys),
@@ -71,7 +81,21 @@ fn build_test_router()
     )
     .expect("presign service");
     let status = StatusService::new(storage, Arc::clone(&clock));
-    ApiRouter::new(presign, status, keys, clock, "0.1.0")
+    let project_store = Arc::new(InMemoryProjectStore::new());
+    project_store
+        .seed_from_builtin_manifest(&now)
+        .expect("seed projects");
+    let project_queue = Arc::new(InMemoryProjectQueue::new());
+    let taxonomy = Arc::new(TaxonomyCatalog::builtin().expect("builtin taxonomy"));
+    let projects = ProjectService::new(
+        project_store,
+        project_queue,
+        Arc::clone(&clock),
+        taxonomy,
+        ProjectRateLimits::default(),
+    )
+    .expect("project service");
+    ApiRouter::new(presign, status, projects, keys, clock, "0.1.0")
 }
 
 fn make_request(method: Method, uri: &str, origin_header: Option<&str>, body: Body) -> Request {
@@ -283,6 +307,14 @@ fn api_config_validates_required_vars_and_ttl_bounds() {
         "ORIGIN_VERIFY_SECRET_ARN".to_owned(),
         "arn:aws:secretsmanager:us-east-1:1:secret:o".to_owned(),
     );
+    env.insert(
+        "PROJECTS_TABLE_NAME".to_owned(),
+        "inkling-projects-dev".to_owned(),
+    );
+    env.insert(
+        "PROJECT_VERIFY_QUEUE_URL".to_owned(),
+        "https://sqs.us-east-1.amazonaws.com/1/inkling-project-verify-dev".to_owned(),
+    );
 
     let cfg = ApiConfig::from_map(&env).expect("valid config");
     assert_eq!(cfg.signed_url_ttl_seconds, SIGNED_URL_TTL_SECONDS_DEFAULT);
@@ -407,7 +439,15 @@ async fn upstream_s3_and_secrets_errors_are_sanitized_in_public_http_responses()
     )
     .expect("presign service");
     let status = StatusService::new(Arc::new(FailingIndexStorage), Arc::clone(&clock));
-    let router = ApiRouter::new(presign, status, keys, Arc::clone(&clock), "0.1.0");
+    let projects = ProjectService::new(
+        Arc::new(InMemoryProjectStore::new()),
+        Arc::new(InMemoryProjectQueue::new()),
+        Arc::clone(&clock),
+        Arc::new(TaxonomyCatalog::builtin().unwrap()),
+        ProjectRateLimits::default(),
+    )
+    .expect("project service");
+    let router = ApiRouter::new(presign, status, projects, keys, Arc::clone(&clock), "0.1.0");
 
     let req = make_request(
         Method::GET,
@@ -438,9 +478,18 @@ async fn upstream_s3_and_secrets_errors_are_sanitized_in_public_http_responses()
     .expect("presign service");
     let failing_status =
         StatusService::new(Arc::new(InMemoryIndexStorage::new()), Arc::clone(&clock));
+    let failing_projects = ProjectService::new(
+        Arc::new(InMemoryProjectStore::new()),
+        Arc::new(InMemoryProjectQueue::new()),
+        Arc::clone(&clock),
+        Arc::new(TaxonomyCatalog::builtin().unwrap()),
+        ProjectRateLimits::default(),
+    )
+    .expect("project service");
     let failing_router = ApiRouter::new(
         failing_presign,
         failing_status,
+        failing_projects,
         failing_keys,
         clock,
         "0.1.0",
@@ -454,4 +503,79 @@ async fn upstream_s3_and_secrets_errors_are_sanitized_in_public_http_responses()
     assert!(!unauth_raw.contains("internal arn"));
     let unauth_env: ErrorEnvelope = serde_json::from_str(unauth_raw).unwrap();
     assert_eq!(unauth_env.code, ErrorCode::UpstreamError);
+}
+
+#[tokio::test]
+async fn projects_directory_matrix_detail_and_submission_endpoints_work() {
+    let router = build_test_router();
+
+    let list_req = make_request(
+        Method::GET,
+        "/api/v1/projects?arch=metal",
+        Some(TEST_ORIGIN_SECRET),
+        Body::Empty,
+    );
+    let list_resp = router.handle(&list_req, "req-proj-list").await;
+    assert_eq!(list_resp.status().as_u16(), 200);
+    let list_body: ProjectListResponse = serde_json::from_str(body_text(list_resp.body())).unwrap();
+    assert_eq!(list_body.projects.len(), 3);
+
+    let matrix_req = make_request(
+        Method::GET,
+        "/api/v1/projects/matrix?arch=cuda",
+        Some(TEST_ORIGIN_SECRET),
+        Body::Empty,
+    );
+    let matrix_resp = router.handle(&matrix_req, "req-proj-matrix").await;
+    assert_eq!(matrix_resp.status().as_u16(), 200);
+    let matrix_body: ProjectMatrixResponse =
+        serde_json::from_str(body_text(matrix_resp.body())).unwrap();
+    assert_eq!(matrix_body.projects.len(), 2);
+    assert_ne!(matrix_body.dimensions.len(), 0);
+
+    let detail_req = make_request(
+        Method::GET,
+        "/api/v1/projects/github-antstanley-inky-lambda",
+        Some(TEST_ORIGIN_SECRET),
+        Body::Empty,
+    );
+    let detail_resp = router.handle(&detail_req, "req-proj-detail").await;
+    assert_eq!(detail_resp.status().as_u16(), 200);
+    let detail_body: ProjectDetailResponse =
+        serde_json::from_str(body_text(detail_resp.body())).unwrap();
+    assert_eq!(detail_body.project.display_name, "inky-lambda");
+
+    // Submit a new Tangled repository -> 202 Accepted
+    let submit_req = make_request(
+        Method::POST,
+        "/api/v1/projects",
+        Some(TEST_ORIGIN_SECRET),
+        Body::Text(
+            json!({ "repo_url": "https://tangled.sh/@alice.bsky.social/inkling-vulkan" })
+                .to_string(),
+        ),
+    );
+    let submit_resp = router.handle(&submit_req, "req-proj-submit").await;
+    assert_eq!(submit_resp.status().as_u16(), 202);
+    let submit_body: SubmitProjectResponse =
+        serde_json::from_str(body_text(submit_resp.body())).unwrap();
+    assert!(!submit_body.already_existed);
+    assert_eq!(
+        submit_body.project.canonical_repo_url.as_str(),
+        "https://tangled.org/@alice.bsky.social/inkling-vulkan"
+    );
+
+    // Duplicate submission -> 409 Conflict with existing slug in details
+    let dup_resp = router.handle(&submit_req, "req-proj-dup").await;
+    assert_eq!(dup_resp.status().as_u16(), 409);
+    let dup_env: ErrorEnvelope = serde_json::from_str(body_text(dup_resp.body())).unwrap();
+    assert_eq!(dup_env.code, ErrorCode::Conflict);
+    assert_eq!(
+        dup_env
+            .details
+            .as_ref()
+            .and_then(|d| d.get("slug"))
+            .and_then(|v| v.as_str()),
+        Some(submit_body.project.slug.as_str())
+    );
 }
