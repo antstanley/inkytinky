@@ -136,7 +136,7 @@
     right: 0;
     bottom: 0;
     height: 28px;
-    background: linear-gradient(to bottom, transparent, var(--surface-banner));
+    background: linear-gradient(to bottom, transparent, var(--mascot-fade-bg, var(--surface-banner)));
     pointer-events: none;
   }
 
