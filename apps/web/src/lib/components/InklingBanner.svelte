@@ -21,50 +21,9 @@
 </script>
 
 <section class="inkling-banner" aria-labelledby="hero-title">
-  <!-- Decorative microgrid and faint citation graph arcs -->
-  <svg
-    class="banner-bg"
-    viewBox="0 0 1360 440"
-    preserveAspectRatio="none"
-    aria-hidden="true"
-  >
-    <defs>
-      <pattern id="inkling-grid" width="32" height="32" patternUnits="userSpaceOnUse">
-        <path
-          d="M 32 0 L 0 0 0 32"
-          fill="none"
-          stroke="var(--grid-line)"
-          stroke-width="0.6"
-          opacity="0.45"
-        />
-      </pattern>
-      <linearGradient id="inkling-top-rule" x1="0%" y1="0%" x2="100%" y2="0%">
-        <stop offset="0%" stop-color="var(--accent-primary)" />
-        <stop offset="58%" stop-color="var(--accent-rule-end)" />
-        <stop offset="100%" stop-color="var(--accent-rule-end)" stop-opacity="0.12" />
-      </linearGradient>
-    </defs>
-    <rect width="1360" height="440" fill="url(#inkling-grid)" />
-    <g
-      fill="none"
-      stroke="var(--accent-primary)"
-      stroke-width="1"
-      opacity="0.13"
-    >
-      <path d="M 88 330 C 260 220, 440 160, 740 120" />
-      <path d="M 150 345 C 360 310, 560 260, 820 210" />
-      <path d="M 240 110 C 430 140, 620 205, 845 305" />
-      <circle cx="88" cy="330" r="3" fill="var(--accent-primary)" />
-      <circle cx="740" cy="120" r="3" fill="var(--accent-primary)" />
-      <circle cx="820" cy="210" r="2.5" fill="var(--accent-primary)" />
-      <circle cx="240" cy="110" r="2.5" fill="var(--accent-primary)" />
-    </g>
-    <rect x="0" y="0" width="1360" height="2" fill="url(#inkling-top-rule)" />
-  </svg>
-
   <div class="copy-col">
     <p class="eyebrow">
-      <span aria-hidden="true">├─ </span>INKLING 2 MINI · INFERENCE ENGINE CORPUS
+      <span aria-hidden="true">├─ </span>INKLING 2 MINI · TINKY WITH INKY
     </p>
 
     <div class="headline-group">
@@ -122,18 +81,7 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) 480px;
     grid-template-rows: 100%;
-    background-color: var(--surface-banner);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
     overflow: hidden;
-  }
-
-  .banner-bg {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
   }
 
   .copy-col {
@@ -142,7 +90,7 @@
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    padding: 40px 44px 32px 56px;
+    padding: 28px 36px 24px 0;
     min-width: 0;
   }
 
@@ -227,8 +175,8 @@
     position: relative;
     z-index: 1;
     display: flex;
-    border-left: 1px solid var(--border-subtle);
     overflow: hidden;
+    --mascot-fade-bg: var(--surface-canvas);
   }
 
   @media (max-width: 959px) {
@@ -239,13 +187,12 @@
     }
 
     .copy-col {
-      padding: 24px 20px 20px;
+      padding: 16px 0 12px;
       gap: 20px;
     }
 
     .art-stage {
-      border-left: 0;
-      border-top: 1px solid var(--border-subtle);
+      border: 0;
     }
   }
 </style>
