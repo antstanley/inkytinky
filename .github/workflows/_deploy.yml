@@ -19,7 +19,12 @@ permissions:
 jobs:
   deploy:
     name: Deploy ${{ inputs.github_environment }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
+    # Serialize CDK deploys across environments so staging and production never race to push
+    # the same immutable Docker asset tag into the shared account CDK bootstrap ECR repository.
+    concurrency:
+      group: portal-cdk-deploy
+      cancel-in-progress: false
     environment:
       name: ${{ inputs.github_environment }}
       url: ${{ steps.cdk_outputs.outputs.public_url }}
@@ -37,7 +42,7 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: lambda-arm64
+          key: lambda-arm64-native
 
       - name: Setup Zig for cargo-lambda cross-linking
         uses: mlugg/setup-zig@v2.2.1
@@ -96,12 +101,6 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
-
-      - name: Set up QEMU for arm64 Lambda container build
-        uses: docker/setup-qemu-action@v3.7.0
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3.12.0
 
       - name: Deploy AWS CDK PortalStack
         env:

@@ -7,8 +7,6 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v6.5.0'
         - 'aws-actions/configure-aws-credentials@v6.3.2'
-        - 'docker/setup-buildx-action@v3.12.0'
-        - 'docker/setup-qemu-action@v3.7.0'
         - 'dtolnay/rust-toolchain@stable'
         - 'mlugg/setup-zig@v2.2.1'
         - 'pnpm/action-setup@v6.1.1'
@@ -49,16 +47,6 @@ dependencies:
         commit: 'sha1-ae32849d5ba541f9ae29e40e22a623bc13562f51'
         owner_id: 51163350
         repo_id: 202093906
-    'docker/setup-buildx-action@v3.12.0':
-        ref: 'v3.12.0'
-        commit: 'sha1-8d2750c68a42422c14e847fe6c8ac0403b4cbd6f'
-        owner_id: 5429470
-        repo_id: 288485773
-    'docker/setup-qemu-action@v3.7.0':
-        ref: 'v3.7.0'
-        commit: 'sha1-c7c53464625b32c7a7e944ae62b3e17d2b600130'
-        owner_id: 5429470
-        repo_id: 288487894
     'dtolnay/rust-toolchain@stable':
         ref: 'stable'
         commit: 'sha1-e3de266d830a87de7ef0d2a8fd0427848d6e58f1'
