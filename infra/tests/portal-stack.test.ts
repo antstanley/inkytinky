@@ -322,10 +322,10 @@ describe('PortalStack CDK topology and security boundaries', () => {
       FunctionResponseTypes: ['ReportBatchItemFailures'],
     });
 
-    // Stage-2 microVM Lambda provisioned with 3072 MiB RAM, 4096 MiB /tmp, 900s timeout, and configurable nanus env.
+    // Stage-2 microVM Lambda provisioned with 3008 MiB RAM, 4096 MiB /tmp, 900s timeout, and configurable nanus env.
     template.hasResourceProperties('AWS::Lambda::Function', {
       Architectures: ['arm64'],
-      MemorySize: 3072,
+      MemorySize: 3008,
       Timeout: 900,
       EphemeralStorage: { Size: 4096 },
       Environment: {
