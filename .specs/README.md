@@ -18,3 +18,11 @@ Cross-cutting standards that apply to every Rust crate, TypeScript package, and 
 | Package | Index | Overview |
 |---|---|---|
 | `portal` (SvelteKit 3 SPA, Rust Lambda API, S3-driven `okf-search` Indexer, AWS CDK) | [portal/README.md](portal/README.md) | [portal/specs/00-overview.md](portal/specs/00-overview.md) |
+
+## Change specs
+
+Pending change specs live in [`.specs/changes/`](changes/). Merged change specs are archived as dated history under `.specs/changes/merged/`.
+
+| Change spec | Status | Target | Summary |
+|---|---|---|---|
+| [2026-12-10-projects_explorer_and_assessment_pipeline.md](changes/2026-12-10-projects_explorer_and_assessment_pipeline.md) | Implemented | `portal` | Projects directory, DynamoDB index, public forge submissions, two-stage no-LLM verifier + `nanus` Lambda container microVM assessor, daily change watcher, and Home ecosystem matrix dashboard |

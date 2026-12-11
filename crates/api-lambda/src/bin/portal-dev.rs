@@ -17,12 +17,16 @@ use lambda_http::Body;
 use percent_encoding::percent_decode_str;
 use portal_aws::SystemClock;
 use portal_core::CoreError;
-use portal_core::fakes::{RecordingInvalidator, StaticKeyProvider};
+use portal_core::fakes::{
+    InMemoryProjectQueue, InMemoryProjectStore, RecordingInvalidator, StaticKeyProvider,
+};
 use portal_core::indexer::{IndexerSettings, RebuildOrchestrator};
 use portal_core::ports::Clock;
 use portal_core::presign_service::PresignService;
+use portal_core::project_service::{ProjectRateLimits, ProjectService};
 use portal_core::signer::verify_signed_url;
 use portal_core::status_service::StatusService;
+use portal_core::taxonomy::TaxonomyCatalog;
 use portal_types::limits::{
     DEFAULT_BUNDLE_KEY, FULL_REBUILD_BATCH_THRESHOLD_DEFAULT, S3_FETCH_CONCURRENCY_DEFAULT,
     S3_UPLOAD_CONCURRENCY_DEFAULT, SIGNED_URL_TTL_SECONDS_DEFAULT,
@@ -134,6 +138,7 @@ fn run_build_scope(repo_root: &Path, out_path: &Path) -> Result<(), CoreError> {
         IncludePrefix::parse("notes/article/")?,
         IncludePrefix::parse("notes/github/")?,
         IncludePrefix::parse("notes/papers/")?,
+        IncludePrefix::parse("notes/projects/")?,
         IncludePrefix::parse("notes/quantization/")?,
     ];
     let selected = collect_scope_candidates(repo_root, &include_prefixes)?;
@@ -446,7 +451,14 @@ async fn run_build_index(
 }
 
 struct DevServerState {
-    router: ApiRouter<FsCorpusStore, FsIndexStorage, StaticKeyProvider, SystemClock>,
+    router: ApiRouter<
+        FsCorpusStore,
+        FsIndexStorage,
+        StaticKeyProvider,
+        SystemClock,
+        InMemoryProjectStore,
+        InMemoryProjectQueue,
+    >,
     public_key_pem: String,
     public_host: String,
     repo_root: PathBuf,
@@ -502,9 +514,25 @@ async fn run_serve(
         SIGNED_URL_TTL_SECONDS_DEFAULT,
     )?;
     let status = StatusService::new(storage, Arc::clone(&clock));
+    let project_store = Arc::new(InMemoryProjectStore::new());
+    let seeded_count = project_store.seed_from_builtin_manifest(&clock.now_utc())?;
+    info!(
+        seeded_projects = seeded_count,
+        "seeded local in-memory project directory"
+    );
+    let project_queue = Arc::new(InMemoryProjectQueue::new());
+    let taxonomy = Arc::new(TaxonomyCatalog::builtin()?);
+    let projects = ProjectService::new(
+        project_store,
+        project_queue,
+        Arc::clone(&clock),
+        taxonomy,
+        ProjectRateLimits::default(),
+    )?;
     let router = ApiRouter::new(
         presign,
         status,
+        projects,
         keys,
         Arc::clone(&clock),
         env!("CARGO_PKG_VERSION"),

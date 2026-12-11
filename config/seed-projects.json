@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "projects": [
+    {
+      "repo_url": "https://github.com/chrispatil/inkling-2-mini-metal-kernel-tuning",
+      "display_name": "inkling-2-mini-metal-kernel-tuning",
+      "summary": "Automated, correctness-gated Apple Metal shader tuning suite accelerating Inkling 2 Mini decode (+36% to 55.4 tok/s) and prefill (+15%) on M3 Max 64 GB (Strata v0.2.21).",
+      "architectures": ["metal"],
+      "techniques": ["fused-metal-kernels", "flash-attention"],
+      "features": ["unified-memory-local"],
+      "methods": ["correctness-gated-tuning", "looped-moe-routing"],
+      "research_refs": ["notes/github/erisinky.md", "notes/web/inkling-model-card.md", "notes/web/triton.md", "notes/web/xformers.md"],
+      "primary_language": "Metal / C++",
+      "corpus_path": "notes/projects/github-chrispatil-inkling-2-mini-metal-kernel-tuning.md"
+    },
+    {
+      "repo_url": "https://github.com/godspede/inkling-llama-hive",
+      "display_name": "inkling-llama-hive",
+      "summary": "Loop-aware GGUF quantization, RWHT128 weight/KV rotation (-64.9% KL), DFlash2 speculative decoding (~169 tok/s on RTX 3090 Ti), and multi-agent KV offloading over llama.cpp for 8–24 GB GPUs.",
+      "architectures": ["cuda", "cpu"],
+      "techniques": ["hybrid-swa-nope", "prefix-caching", "weight-quantization", "kv-quantization"],
+      "features": ["multi-lane-parallelism", "llama-cpp-backend"],
+      "methods": ["kv-tiering-offload", "looped-moe-routing"],
+      "research_refs": ["notes/web/inkling-model-card.md", "notes/web/llama-cpp.md", "notes/web/lmcache-docs.md", "notes/web/vllm-prefix-caching.md", "notes/web/gguf.md"],
+      "primary_language": "C++ / Python",
+      "corpus_path": "notes/projects/github-godspede-inkling-llama-hive.md"
+    },
+    {
+      "repo_url": "https://github.com/antstanley/inky-lambda",
+      "display_name": "inky-lambda",
+      "summary": "Hand-fused Rust and CUDA serverless GPU engine targeting AWS Lambda Managed GPU and EC2 spot instances with pre-computed KV cartridges (123 ms TTFT), 4-bit sparse KV up to 476k tokens, and shared VRAM.",
+      "architectures": ["cuda"],
+      "techniques": ["fused-cuda-kernels", "kv-cartridges", "sparse-kv-paging", "kv-quantization", "hybrid-swa-nope"],
+      "features": ["serverless-cold-start", "multi-lane-parallelism"],
+      "methods": ["looped-moe-routing", "mmap-weights"],
+      "research_refs": ["notes/article/inkling-ikv.md", "notes/web/inkling-model-card.md", "notes/web/nvidia-matmul.md", "notes/web/aws-ec2-p4.md", "notes/web/kvpress.md"],
+      "primary_language": "Rust / CUDA",
+      "corpus_path": "notes/projects/github-antstanley-inky-lambda.md"
+    },
+    {
+      "repo_url": "https://github.com/robotgamedevelopers/inky",
+      "display_name": "inky",
+      "summary": "24-lane parallel local Rust and Metal 4 inference engine tuned for Apple M5 Max Macs (128 GB+ unified memory), achieving 267.2 verified cards/hour on sprint bench with optional --exact 16-bit deterministic mode.",
+      "architectures": ["metal"],
+      "techniques": ["fused-metal-kernels", "prefix-caching", "kv-quantization"],
+      "features": ["multi-lane-parallelism", "unified-memory-local"],
+      "methods": ["mmap-weights", "looped-moe-routing"],
+      "research_refs": ["notes/github/erisinky.md", "notes/web/inkling-model-card.md", "notes/web/kvpress.md", "notes/web/vllm.md"],
+      "primary_language": "Rust / Metal",
+      "corpus_path": "notes/projects/github-robotgamedevelopers-inky.md"
+    },
+    {
+      "repo_url": "https://github.com/Eriskii/erisinky",
+      "display_name": "erisinky",
+      "summary": "From-scratch Rust and hand-fused Apple Metal engine for Inkling 2 Mini (26.4B/3.4B active MoE) featuring zero-copy GGUF mmap, .ikv cartridges, WHT-KV4/K3V2 compression, NVMe F_NOCACHE tiering, and 2,200 tok/s prefill.",
+      "architectures": ["metal", "cpu"],
+      "techniques": ["fused-metal-kernels", "kv-cartridges", "sparse-kv-paging", "kv-quantization", "weight-quantization"],
+      "features": ["unified-memory-local"],
+      "methods": ["mmap-weights", "kv-tiering-offload", "looped-moe-routing"],
+      "research_refs": ["notes/github/erisinky.md", "notes/article/inkling-ikv.md", "notes/web/gguf.md", "notes/web/inkling-model-card.md", "notes/web/lmcache-docs.md"],
+      "primary_language": "Rust / Metal",
+      "corpus_path": "notes/projects/github-eriskii-erisinky.md"
+    }
+  ]
+}

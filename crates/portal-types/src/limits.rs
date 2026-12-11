@@ -131,6 +131,84 @@ pub const SHARD_TARGET_RAW_BYTES: u64 = 2_097_152;
 /// S3 Lifecycle expiration window in days for `retired=true` `.osns` shards.
 pub const SHARD_RETIRED_EXPIRY_DAYS: u32 = 1;
 
+/// Canonical `ProjectTaxonomy` schema version.
+pub const PROJECT_TAXONOMY_SCHEMA_VERSION: u32 = 1;
+
+/// Minimum ASCII byte length of a `ProjectSlug`.
+pub const PROJECT_SLUG_BYTES_MIN: usize = 3;
+
+/// Maximum ASCII byte length of a `ProjectSlug`.
+pub const PROJECT_SLUG_BYTES_MAX: usize = 128;
+
+/// Exact ASCII character length of a full lowercase hex git commit SHA-1.
+pub const GIT_COMMIT_SHA_HEX_LEN: usize = 40;
+
+/// Maximum UTF-8 byte length of a submitted repository URL.
+pub const PROJECT_URL_BYTES_MAX: usize = 512;
+
+/// Hard cap on `POST /api/v1/projects` JSON body size (4 KiB).
+pub const PROJECT_SUBMIT_BODY_BYTES_MAX: usize = 4_096;
+
+/// Default global hourly project submission rate bound.
+pub const PROJECT_SUBMIT_GLOBAL_HOURLY_DEFAULT: u32 = 60;
+
+/// Hard ceiling on configurable global hourly project submissions.
+pub const PROJECT_SUBMIT_GLOBAL_HOURLY_MAX: u32 = 300;
+
+/// Default per-client hashed daily project submission rate bound.
+pub const PROJECT_SUBMIT_CLIENT_DAILY_DEFAULT: u32 = 10;
+
+/// Hard ceiling on configurable per-client daily project submissions.
+pub const PROJECT_SUBMIT_CLIENT_DAILY_MAX: u32 = 50;
+
+/// Maximum projects returned in one `/api/v1/projects` or `/api/v1/projects/matrix` response.
+pub const PROJECTS_LIST_MAX: usize = 500;
+
+/// In-memory cache TTL in seconds in `api-lambda` for project listings and matrix projections.
+pub const PROJECTS_CACHE_TTL_SECONDS: u64 = 15;
+
+/// Maximum recent assessment runs returned by `GET /api/v1/projects/{slug}`.
+pub const PROJECT_RECENT_RUNS_MAX: usize = 10;
+
+/// Maximum techniques, features, or methods stored per `ProjectRecord`.
+pub const PROJECT_DIMENSION_ITEMS_MAX: usize = 32;
+
+/// Maximum verified corpus `CorpusPath` references stored per `ProjectRecord`.
+pub const PROJECT_RESEARCH_REFS_MAX: usize = 64;
+
+/// Maximum curated taxonomy terms admitted in `config/project-taxonomy.json`.
+pub const PROJECT_TAXONOMY_TERMS_MAX: usize = 256;
+
+/// Maximum repository size in bytes admitted by Stage-1 verifier (512 MiB).
+pub const PROJECT_REPO_BYTES_MAX: u64 = 536_870_912;
+
+/// Lambda timeout in seconds for Stage-1 non-LLM `project-verifier-lambda`.
+pub const PROJECT_VERIFY_TIMEOUT_SECONDS: u64 = 30;
+
+/// Provisioned arm64 RAM in MiB for `project-verifier-lambda`.
+pub const PROJECT_VERIFY_MEMORY_MIB: u32 = 512;
+
+/// Lambda timeout in seconds for Stage-2 `project-assessor-lambda` container microVM (15 min).
+pub const PROJECT_ASSESS_TIMEOUT_SECONDS: u64 = 900;
+
+/// `DynamoDB` in-flight assessment deduplication lease duration in seconds (`> ASSESS_TIMEOUT`).
+pub const PROJECT_ASSESS_LEASE_SECONDS: u64 = 1_200;
+
+/// Provisioned arm64 RAM in MiB for `project-assessor-lambda`.
+pub const PROJECT_ASSESS_MEMORY_MIB: u32 = 3_072;
+
+/// Ephemeral `/tmp` storage in MiB for shallow git clone and `nanus` workspace.
+pub const PROJECT_ASSESS_EPHEMERAL_STORAGE_MIB: u32 = 4_096;
+
+/// SQS FIFO ESM `maxConcurrency` cap bounding concurrent Stage-2 LLM microVMs.
+pub const PROJECT_ASSESS_MAX_CONCURRENCY: u32 = 3;
+
+/// Maximum tracked projects enqueued per daily watcher sweep.
+pub const PROJECT_WATCHER_SWEEP_MAX: usize = 500;
+
+/// Maximum SQS message delay in seconds for staggering daily refresh sweeps (AWS SQS cap).
+pub const PROJECT_WATCHER_DELAY_SECONDS_MAX: u32 = 900;
+
 // Compile-time invariants guaranteeing every paired default stays within its declared bounds.
 const _: () = {
     assert!(PRESIGN_BATCH_ITEMS_MIN >= 1);
@@ -150,4 +228,10 @@ const _: () = {
     assert!(SHARD_COUNT_MAX.is_power_of_two());
     assert!(INDEX_SCOPE_PREFIX_BYTES_MIN <= INDEX_SCOPE_PREFIX_BYTES_MAX);
     assert!(INDEX_SCOPE_DOCS_MAX >= 1);
+    assert!(PROJECT_SLUG_BYTES_MIN <= PROJECT_SLUG_BYTES_MAX);
+    assert!(PROJECT_SUBMIT_BODY_BYTES_MAX <= API_REQUEST_BODY_BYTES_MAX);
+    assert!(PROJECT_SUBMIT_GLOBAL_HOURLY_DEFAULT <= PROJECT_SUBMIT_GLOBAL_HOURLY_MAX);
+    assert!(PROJECT_SUBMIT_CLIENT_DAILY_DEFAULT <= PROJECT_SUBMIT_CLIENT_DAILY_MAX);
+    assert!(PROJECT_ASSESS_LEASE_SECONDS > PROJECT_ASSESS_TIMEOUT_SECONDS);
+    assert!(PROJECT_WATCHER_DELAY_SECONDS_MAX <= 900);
 };

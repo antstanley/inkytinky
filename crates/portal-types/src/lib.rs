@@ -9,6 +9,7 @@ pub mod error;
 pub mod indexer;
 pub mod limits;
 pub mod path;
+pub mod project;
 pub mod timestamp;
 
 pub use api::{
@@ -24,5 +25,13 @@ pub use indexer::{
 pub use path::{
     AbsoluteUrl, BundleKey, ContentHash, CorpusPath, IncludePrefix, S3ObjectKey, S3Prefix,
     VersionHint,
+};
+pub use project::{
+    ArchitectureCount, AssessmentOutput, AssessmentRunSummary, AssessmentTrigger, GitCommitSha,
+    InklingRelevance, MatrixCell, MatrixDimension, MatrixDimensionKind, ProjectArchitecture,
+    ProjectAssessMessage, ProjectDetailResponse, ProjectForge, ProjectListResponse,
+    ProjectMatrixResponse, ProjectRecord, ProjectSlug, ProjectStatus, ProjectSummary,
+    ProjectTaxonomy, ProjectVerifyMessage, SubmitProjectRequest, SubmitProjectResponse,
+    TaxonomyKind, TaxonomyTerm,
 };
 pub use timestamp::Timestamp;

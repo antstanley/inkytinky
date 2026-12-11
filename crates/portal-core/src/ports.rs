@@ -3,7 +3,11 @@
 use std::fmt;
 
 use async_trait::async_trait;
-use portal_types::{CorpusDocumentMeta, CorpusPath, IncludePrefix, S3ObjectKey, Timestamp};
+use portal_types::{
+    AbsoluteUrl, AssessmentOutput, AssessmentRunSummary, ContentHash, CorpusDocumentMeta,
+    CorpusPath, GitCommitSha, IncludePrefix, ProjectAssessMessage, ProjectForge, ProjectRecord,
+    ProjectSlug, ProjectStatus, ProjectVerifyMessage, S3ObjectKey, Timestamp,
+};
 
 use crate::CoreError;
 
@@ -114,4 +118,156 @@ pub trait SigningKeyProvider: Send + Sync {
 pub trait CacheInvalidator: Send + Sync {
     /// Invalidates a single distribution path (typically `"/index/manifest.osnm"`).
     async fn invalidate_path(&self, path: &str) -> Result<(), CoreError>;
+}
+
+/// Outcome of atomically creating a project record with canonical URL uniqueness protection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreateProjectOutcome {
+    /// New project and repo uniqueness lock created atomically.
+    Created(Box<ProjectRecord>),
+    /// Repository URL was already registered under an existing [`ProjectSlug`].
+    AlreadyExists(ProjectSlug),
+}
+
+/// Outcome of attempting to acquire the Stage-1/Stage-2 in-flight assessment deduplication lease.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeaseOutcome {
+    /// Lease acquired exclusively by this `run_id`; caller may dispatch to Stage 2.
+    Acquired,
+    /// Another active run holds an unexpired lease for this project.
+    AlreadyLeased,
+}
+
+/// Payload persisted when Stage 2 finishes an OKF v0.2 assessment for a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletedAssessmentUpdate {
+    /// Lease-bound run ID that completed the assessment.
+    pub run_id: String,
+    /// Assessed commit SHA.
+    pub commit_sha: GitCommitSha,
+    /// Published OKF v0.2 corpus path (`notes/projects/<slug>.md`).
+    pub corpus_path: CorpusPath,
+    /// BLAKE3 digest of the published Markdown bytes.
+    pub source_hash: ContentHash,
+    /// Normalized structured output from `nanus`.
+    pub output: AssessmentOutput,
+    /// Completion UTC timestamp.
+    pub completed_at: Timestamp,
+}
+
+/// Driven persistence port abstracting the `DynamoDB` `ProjectsTable` single-table index.
+#[async_trait]
+pub trait ProjectStore: Send + Sync {
+    /// Fetches a single [`ProjectRecord`] by slug (`PROJECT#<slug>` / `METADATA`).
+    async fn get_project(&self, slug: &ProjectSlug) -> Result<Option<ProjectRecord>, CoreError>;
+
+    /// Lists up to `limit` tracked projects ordered by `updated_at` descending (`GSI1`).
+    async fn list_projects(&self, limit: usize) -> Result<Vec<ProjectRecord>, CoreError>;
+
+    /// Lists up to `limit` tracked projects with a given status (`GSI2`), ordered by
+    /// `last_checked_at` ascending (oldest checked first for daily refresh sweeps).
+    async fn list_projects_by_status(
+        &self,
+        status: ProjectStatus,
+        limit: usize,
+    ) -> Result<Vec<ProjectRecord>, CoreError>;
+
+    /// Atomically inserts `PROJECT#<slug>` and `REPO#<canonical_repo_url>` uniqueness lock.
+    async fn create_project_if_absent(
+        &self,
+        record: &ProjectRecord,
+    ) -> Result<CreateProjectOutcome, CoreError>;
+
+    /// Conditionally acquires the in-flight assessment deduplication lease on `PROJECT#<slug>`
+    /// and transitions `status` to `Assessing`.
+    #[allow(clippy::too_many_arguments)]
+    async fn try_acquire_assessment_lease(
+        &self,
+        slug: &ProjectSlug,
+        run_id: &str,
+        lease_expires_at: &Timestamp,
+        commit_sha: &GitCommitSha,
+        default_branch: &str,
+        now: &Timestamp,
+    ) -> Result<LeaseOutcome, CoreError>;
+
+    /// Updates a project's status, optional reason, `last_checked_at`, and clears any active lease
+    /// when moving to a terminal state (`Ready`, `Rejected`, or `Failed`).
+    async fn update_project_status(
+        &self,
+        slug: &ProjectSlug,
+        status: ProjectStatus,
+        reason: Option<&str>,
+        last_checked_at: &Timestamp,
+        clear_lease: bool,
+    ) -> Result<(), CoreError>;
+
+    /// Commits a completed Stage-2 assessment into `PROJECT#<slug>` and releases the lease.
+    async fn complete_project_assessment(
+        &self,
+        slug: &ProjectSlug,
+        update: &CompletedAssessmentUpdate,
+    ) -> Result<(), CoreError>;
+
+    /// Persists an `ASSESSMENT#<slug>` / `RUN#<started_at>#<run_id>` audit record.
+    async fn record_assessment_run(&self, run: &AssessmentRunSummary) -> Result<(), CoreError>;
+
+    /// Queries up to `limit` most recent assessment run summaries for a project.
+    async fn list_recent_runs(
+        &self,
+        slug: &ProjectSlug,
+        limit: usize,
+    ) -> Result<Vec<AssessmentRunSummary>, CoreError>;
+
+    /// Atomically increments a TTL-backed submission rate-limit bucket and returns the new count.
+    async fn increment_rate_limit(
+        &self,
+        bucket_key: &str,
+        ttl_epoch_seconds: u64,
+    ) -> Result<u32, CoreError>;
+}
+
+/// Driven queue port dispatching Stage-1 verification and Stage-2 FIFO assessment jobs.
+#[async_trait]
+pub trait ProjectQueue: Send + Sync {
+    /// Enqueues a Stage-1 verification job onto `inkling-project-verify` with optional delay.
+    async fn enqueue_verify(
+        &self,
+        msg: &ProjectVerifyMessage,
+        delay_seconds: u32,
+    ) -> Result<(), CoreError>;
+
+    /// Enqueues a Stage-2 assessment job onto `inkling-project-assess.fifo` keyed by
+    /// `MessageGroupId = msg.slug` and `MessageDeduplicationId = "<slug>-<commit_sha>"`.
+    async fn enqueue_assess(&self, msg: &ProjectAssessMessage) -> Result<(), CoreError>;
+}
+
+/// Outcome of Stage-1 non-LLM Git Smart HTTP reachability and hygiene inspection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepoInspectResult {
+    /// Repository is publicly reachable via Git Smart HTTP and has a valid `HEAD` commit.
+    Reachable {
+        /// Discovered default branch (e.g. `"main"`).
+        default_branch: String,
+        /// Remote `HEAD` 40-hex commit SHA.
+        head_commit: GitCommitSha,
+        /// Optional reported repository byte size for hygiene capping.
+        repo_bytes: Option<u64>,
+    },
+    /// Repository failed reachability, SSRF, empty-repo, or hygiene checks.
+    Rejected {
+        /// Safe human-readable rejection reason stored in `ProjectRecord.status_reason`.
+        reason: String,
+    },
+}
+
+/// Driven port inspecting remote Git repositories over Git Smart HTTP (no LLM).
+#[async_trait]
+pub trait RepoInspector: Send + Sync {
+    /// Probes `<clone_url>/info/refs?service=git-upload-pack` with SSRF and redirect guards.
+    async fn inspect_remote(
+        &self,
+        clone_url: &AbsoluteUrl,
+        forge: ProjectForge,
+    ) -> Result<RepoInspectResult, CoreError>;
 }

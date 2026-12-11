@@ -5,16 +5,20 @@
 
 pub mod clock;
 pub mod cloudfront;
+pub mod dynamo_projects;
 pub mod s3_store;
 pub mod secrets;
+pub mod sqs_projects;
 
 use portal_core::CoreError;
 use thiserror::Error;
 
 pub use clock::SystemClock;
 pub use cloudfront::CloudFrontInvalidator;
+pub use dynamo_projects::DynamoProjectStore;
 pub use s3_store::{S3CorpusStore, S3IndexStorage};
 pub use secrets::CachedSecretsProvider;
+pub use sqs_projects::SqsProjectQueue;
 
 use std::sync::Arc;
 
@@ -33,18 +37,27 @@ pub struct ApiAwsAdapters {
     pub keys: Arc<CachedSecretsProvider<SystemClock>>,
     /// Production UTC wall clock.
     pub clock: Arc<SystemClock>,
+    /// `DynamoDB` project directory and rate-limit store.
+    pub projects: Arc<DynamoProjectStore>,
+    /// SQS queue dispatching Stage-1 verification jobs.
+    pub project_queue: Arc<SqsProjectQueue>,
 }
 
 /// Builds all AWS SDK adapters required by `api-lambda` without exposing `aws-sdk-*` to callers.
+#[allow(clippy::too_many_arguments)]
 pub async fn build_api_adapters(
     corpus_bucket_name: &str,
     cloudfront_key_pair_id: &str,
     signing_key_secret_arn: &str,
     origin_verify_secret_arn: &str,
+    projects_table_name: &str,
+    project_verify_queue_url: &str,
 ) -> Result<ApiAwsAdapters, CoreError> {
     let sdk = load_sdk_config().await;
     let s3_client = aws_sdk_s3::Client::new(&sdk);
     let secrets_client = aws_sdk_secretsmanager::Client::new(&sdk);
+    let dynamo_client = aws_sdk_dynamodb::Client::new(&sdk);
+    let sqs_client = aws_sdk_sqs::Client::new(&sdk);
     let clock = Arc::new(SystemClock::new());
     let corpus = Arc::new(S3CorpusStore::new(s3_client.clone(), corpus_bucket_name)?);
     let index_storage = Arc::new(S3IndexStorage::new(s3_client, corpus_bucket_name)?);
@@ -55,10 +68,82 @@ pub async fn build_api_adapters(
         signing_key_secret_arn,
         origin_verify_secret_arn,
     )?);
+    let projects = Arc::new(DynamoProjectStore::new(dynamo_client, projects_table_name)?);
+    let project_queue = Arc::new(SqsProjectQueue::new(
+        sqs_client,
+        Some(project_verify_queue_url.to_owned()),
+        None,
+    )?);
     Ok(ApiAwsAdapters {
         corpus,
         index_storage,
         keys,
+        clock,
+        projects,
+        project_queue,
+    })
+}
+
+/// Constructed driven AWS adapters for `project-verifier-lambda` (Stage 1, no LLM).
+pub struct VerifierAwsAdapters {
+    /// `DynamoDB` project store for status transitions and atomic assessment leases.
+    pub projects: Arc<DynamoProjectStore>,
+    /// SQS FIFO queue dispatching verified jobs to Stage 2.
+    pub project_queue: Arc<SqsProjectQueue>,
+    /// Production UTC wall clock.
+    pub clock: Arc<SystemClock>,
+}
+
+/// Builds all AWS SDK adapters required by `project-verifier-lambda`.
+pub async fn build_verifier_adapters(
+    projects_table_name: &str,
+    project_assess_queue_url: &str,
+) -> Result<VerifierAwsAdapters, CoreError> {
+    let sdk = load_sdk_config().await;
+    let dynamo_client = aws_sdk_dynamodb::Client::new(&sdk);
+    let sqs_client = aws_sdk_sqs::Client::new(&sdk);
+    let clock = Arc::new(SystemClock::new());
+    let projects = Arc::new(DynamoProjectStore::new(dynamo_client, projects_table_name)?);
+    let project_queue = Arc::new(SqsProjectQueue::new(
+        sqs_client,
+        None,
+        Some(project_assess_queue_url.to_owned()),
+    )?);
+    Ok(VerifierAwsAdapters {
+        projects,
+        project_queue,
+        clock,
+    })
+}
+
+/// Constructed driven AWS adapters for `project-watcher-lambda` (Stage 3 daily sweep).
+pub struct WatcherAwsAdapters {
+    /// `DynamoDB` project store (`GSI2` ready-project sweep).
+    pub projects: Arc<DynamoProjectStore>,
+    /// SQS queue dispatching staggered `daily_refresh` messages to Stage 1.
+    pub project_queue: Arc<SqsProjectQueue>,
+    /// Production UTC wall clock.
+    pub clock: Arc<SystemClock>,
+}
+
+/// Builds all AWS SDK adapters required by `project-watcher-lambda`.
+pub async fn build_watcher_adapters(
+    projects_table_name: &str,
+    project_verify_queue_url: &str,
+) -> Result<WatcherAwsAdapters, CoreError> {
+    let sdk = load_sdk_config().await;
+    let dynamo_client = aws_sdk_dynamodb::Client::new(&sdk);
+    let sqs_client = aws_sdk_sqs::Client::new(&sdk);
+    let clock = Arc::new(SystemClock::new());
+    let projects = Arc::new(DynamoProjectStore::new(dynamo_client, projects_table_name)?);
+    let project_queue = Arc::new(SqsProjectQueue::new(
+        sqs_client,
+        Some(project_verify_queue_url.to_owned()),
+        None,
+    )?);
+    Ok(WatcherAwsAdapters {
+        projects,
+        project_queue,
         clock,
     })
 }

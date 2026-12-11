@@ -1,0 +1,526 @@
+"""Stage-2 arm64 Lambda container microVM handler running git + configurable nanus v0.1.0."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import boto3
+
+from assessor.validate import (
+    NanusRuntimeConfig,
+    TaxonomyNormalizer,
+    build_nanus_command,
+    compute_blake3_content_hash,
+    load_nanus_config,
+    nanus_credential_env_var,
+    render_nanus_config_toml,
+    validate_assess_message,
+    validate_assessment_output,
+    validate_okf_project_markdown,
+)
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+
+WORK_ROOT = Path("/tmp/work")
+DEFAULT_TAXONOMY_PATH = Path(__file__).resolve().parent.parent / "config" / "project-taxonomy.json"
+DEFAULT_TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "config" / "project-page-template.md"
+CORPUS_CATALOG_DOCS_MAX = 2_500
+CORPUS_LIST_PAGES_MAX = 50
+DEFAULT_SQS_MAX_RECEIVE_COUNT = 3
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _build_nanus_prompt(
+    msg: dict[str, Any],
+    repo_dir: Path,
+    taxonomy_json: str,
+    template_md: str,
+    corpus_catalog: list[str],
+    output_md_path: Path,
+    output_json_path: Path,
+) -> str:
+    sample_corpus = "\n".join(f"- {p}" for p in corpus_catalog[:400])
+    return (
+        "You are assessing an open-source Inkling 2 Mini ecosystem repository.\n"
+        f"Repository URL: {msg['canonical_repo_url']}\n"
+        f"Verified commit SHA: {msg['commit_sha']}\n"
+        f"Workspace repository directory (read-only source): repo/ ({repo_dir})\n\n"
+        "Tasks:\n"
+        "1. Deeply inspect the files under repo/ (README, docs/, benchmark scripts, eval harnesses, "
+        "build files, shaders/kernels, and KV/memory management code). Do not modify files in repo/.\n"
+        "2. Write a thorough OKF v0.2 Markdown project report strictly following the canonical "
+        "template below to:\n"
+        f"   project.md ({output_md_path})\n"
+        "   - Populate EVERY required section (Overview & Architecture, Techniques, Methods & "
+        "Corpus Links, Performance Benchmarks, Correctness & Evaluation, Repository Structure & "
+        "Key Components, Quick Start & Usage, Corpus References & Further Reading).\n"
+        "   - Extract real benchmark numbers, hardware testbeds, eval metrics, CLI flags, and "
+        "code paths from the repository. Never fabricate numbers — write 'Not reported in "
+        "repository' when a metric is absent.\n"
+        "   - Include relative Markdown links (e.g. [Inkling IKV](../article/inkling-ikv.md)) and "
+        "[^label] footnote citations to referenced Inkling corpus research notes and techniques.\n"
+        "3. Write a JSON AssessmentOutput file to:\n"
+        f"   assessment.json ({output_json_path})\n"
+        "   Fields: display_name, summary, architectures (cuda|metal|cpu|vulkan|webgpu|rocm|tpu|mlx|other), "
+        "techniques, features, methods (normalized to the curated taxonomy IDs below), "
+        "research_refs (exact corpus paths from the catalog below), primary_language, license, "
+        "inkling_relevance (high|medium|low).\n\n"
+        f"Canonical OKF v0.2 Project Page Template:\n```markdown\n{template_md}\n```\n\n"
+        f"Curated taxonomy JSON:\n{taxonomy_json}\n\n"
+        f"Available Inkling corpus paths:\n{sample_corpus}\n"
+    )
+
+
+def _shallow_clone(clone_url: str, expected_sha: str, target_dir: Path) -> str:
+    cmd = [
+        "git",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "protocol.file.allow=never",
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "credential.helper=",
+        "-c",
+        "core.symlinks=false",
+        "-c",
+        "submodule.recurse=false",
+        "clone",
+        "--depth",
+        "1",
+        "--single-branch",
+        "--no-tags",
+        "--filter=blob:limit=1m",
+        "--",
+        clone_url,
+        str(target_dir),
+    ]
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    subprocess.run(cmd, check=True, timeout=120, env=env, capture_output=True, text=True)
+    head = subprocess.run(
+        ["git", "-C", str(target_dir), "rev-parse", "HEAD"],
+        check=True,
+        timeout=15,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if head != expected_sha:
+        # Branch advanced between Stage 1 and Stage 2; pin deterministically when reachable.
+        subprocess.run(
+            ["git", "-C", str(target_dir), "fetch", "--depth", "1", "origin", expected_sha],
+            check=False,
+            timeout=60,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(target_dir), "checkout", "--detach", expected_sha],
+            check=False,
+            timeout=15,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        head = subprocess.run(
+            ["git", "-C", str(target_dir), "rev-parse", "HEAD"],
+            check=True,
+            timeout=15,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    return head
+
+
+def _run_nanus_agent(
+    prompt: str,
+    work_dir: Path,
+    api_key: str | None,
+    nanus_cfg: NanusRuntimeConfig,
+) -> None:
+    """Invokes the pinned nanus v0.1.0 binary inside the isolated microVM workspace.
+
+    Generates a per-job `nanus-config.toml` (`config_version = 1`) confining tools to `work_dir`
+    under `sandbox_mode = "workspace_write"` with `approval_policy = "per_call"` and `stdin=DEVNULL`
+    so shell execution is automatically denied while repository reads and output file writes succeed.
+    """
+    nanus_home = work_dir / "nanus-home"
+    nanus_home.mkdir(parents=True, exist_ok=True)
+    config_path = work_dir / "nanus-config.toml"
+    config_toml = render_nanus_config_toml(nanus_cfg, workspace_root=work_dir, nanus_home=nanus_home)
+    config_path.write_text(config_toml, encoding="utf-8")
+
+    env = {k: v for k, v in os.environ.items() if k != "NANUS_CONFIG"}
+    env["NANUS_HOME"] = str(nanus_home)
+    env["NO_COLOR"] = "1"
+    if api_key:
+        env[nanus_credential_env_var(nanus_cfg.provider)] = api_key
+
+    cmd = build_nanus_command(nanus_cfg, config_path, prompt)
+    subprocess.run(
+        cmd,
+        cwd=str(work_dir),
+        stdin=subprocess.DEVNULL,
+        check=True,
+        timeout=nanus_cfg.timeout_seconds,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _load_secret(secrets_client: Any, secret_arn: str, *, optional: bool) -> str | None:
+    if not secret_arn.strip():
+        if optional:
+            return None
+        raise RuntimeError("NANUS_LLM_SECRET_ARN is required for built-in nanus providers")
+    try:
+        resp = secrets_client.get_secret_value(SecretId=secret_arn)
+    except Exception:
+        if optional:
+            return None
+        raise
+    raw = resp.get("SecretString", "").strip()
+    if not raw:
+        if optional:
+            return None
+        raise RuntimeError("NANUS_LLM_SECRET_ARN returned empty SecretString")
+    return raw
+
+
+def _load_corpus_catalog(s3_client: Any, bucket: str) -> list[str]:
+    """Resolves the complete admitted corpus path catalog from `index-state/scope.json`
+    by combining explicit `include_paths` with S3 listings of every `include_prefixes` directory.
+    """
+    try:
+        obj = s3_client.get_object(Bucket=bucket, Key="index-state/scope.json")
+        scope = json.loads(obj["Body"].read().decode("utf-8"))
+    except Exception:
+        logger.warning("Could not load index-state/scope.json from s3://%s", bucket, exc_info=True)
+        return []
+
+    excluded = {str(p) for p in scope.get("exclude_paths", []) if isinstance(p, str)}
+    paths: set[str] = {
+        str(p)
+        for p in scope.get("include_paths", [])
+        if isinstance(p, str) and p.endswith(".md") and p not in excluded
+    }
+
+    pages_used = 0
+    for raw_prefix in scope.get("include_prefixes", []):
+        if not isinstance(raw_prefix, str) or not raw_prefix.strip():
+            continue
+        s3_prefix = f"corpus/{raw_prefix.lstrip('/')}"
+        token: str | None = None
+        while pages_used < CORPUS_LIST_PAGES_MAX and len(paths) < CORPUS_CATALOG_DOCS_MAX:
+            kwargs: dict[str, Any] = {"Bucket": bucket, "Prefix": s3_prefix, "MaxKeys": 1000}
+            if token:
+                kwargs["ContinuationToken"] = token
+            try:
+                resp = s3_client.list_objects_v2(**kwargs)
+            except Exception:
+                logger.warning(
+                    "Could not list s3://%s/%s while building corpus catalog",
+                    bucket,
+                    s3_prefix,
+                    exc_info=True,
+                )
+                break
+            pages_used += 1
+            for entry in resp.get("Contents", []):
+                key = str(entry.get("Key", ""))
+                if not key.startswith("corpus/") or not key.endswith(".md"):
+                    continue
+                rel_path = key[len("corpus/") :]
+                if rel_path not in excluded:
+                    paths.add(rel_path)
+                    if len(paths) >= CORPUS_CATALOG_DOCS_MAX:
+                        break
+            if resp.get("IsTruncated") and resp.get("NextContinuationToken"):
+                token = str(resp["NextContinuationToken"])
+            else:
+                break
+
+    return sorted(paths)[:CORPUS_CATALOG_DOCS_MAX]
+
+
+def _is_conditional_check_failed(exc: Exception) -> bool:
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        code = response.get("Error", {}).get("Code")
+        if code == "ConditionalCheckFailedException":
+            return True
+    return type(exc).__name__ == "ConditionalCheckFailedException"
+
+
+def _process_record(
+    msg: dict[str, Any],
+    dynamo: Any,
+    s3: Any,
+    secrets: Any,
+    table_name: str,
+    corpus_bucket: str,
+    llm_secret_arn: str,
+    *,
+    receive_count: int = 1,
+    max_receive_count: int = DEFAULT_SQS_MAX_RECEIVE_COUNT,
+) -> dict[str, Any]:
+    validated_msg = validate_assess_message(msg)
+    slug = str(validated_msg["slug"])
+    run_id = str(validated_msg["run_id"])
+    commit_sha = str(validated_msg["commit_sha"])
+    started_ts = time.monotonic()
+
+    # Paired lease verification: ensure this run_id holds the active DynamoDB deduplication lease.
+    item_resp = dynamo.get_item(
+        TableName=table_name,
+        Key={"pk": {"S": f"PROJECT#{slug}"}, "sk": {"S": "METADATA"}},
+    )
+    item = item_resp.get("Item")
+    if not item:
+        return {"slug": slug, "status": "not_found"}
+    record = json.loads(item["payload_json"]["S"])
+    if record.get("assessment_lease_run_id") != run_id:
+        return {"slug": slug, "status": "skipped_stale_lease"}
+
+    work_dir = WORK_ROOT / run_id
+    repo_dir = work_dir / "repo"
+    output_md_path = work_dir / "project.md"
+    output_json_path = work_dir / "assessment.json"
+
+    try:
+        work_dir.mkdir(parents=True, exist_ok=True)
+        actual_sha = _shallow_clone(str(validated_msg["clone_url"]), commit_sha, repo_dir)
+
+        taxonomy_text = DEFAULT_TAXONOMY_PATH.read_text(encoding="utf-8")
+        template_text = DEFAULT_TEMPLATE_PATH.read_text(encoding="utf-8")
+        taxonomy = TaxonomyNormalizer(json.loads(taxonomy_text))
+        corpus_catalog = _load_corpus_catalog(s3, corpus_bucket)
+        known_paths = set(corpus_catalog) if corpus_catalog else None
+
+        nanus_cfg = load_nanus_config()
+        api_key = _load_secret(
+            secrets,
+            llm_secret_arn,
+            optional=nanus_cfg.is_custom_provider,
+        )
+        prompt_msg = {**validated_msg, "commit_sha": actual_sha}
+        prompt = _build_nanus_prompt(
+            msg=prompt_msg,
+            repo_dir=repo_dir,
+            taxonomy_json=taxonomy_text,
+            template_md=template_text,
+            corpus_catalog=corpus_catalog,
+            output_md_path=output_md_path,
+            output_json_path=output_json_path,
+        )
+        _run_nanus_agent(
+            prompt=prompt,
+            work_dir=work_dir,
+            api_key=api_key,
+            nanus_cfg=nanus_cfg,
+        )
+
+        raw_output = json.loads(output_json_path.read_text(encoding="utf-8"))
+        validated = validate_assessment_output(raw_output, taxonomy, known_paths)
+        markdown_text = output_md_path.read_text(encoding="utf-8")
+        markdown_bytes = validate_okf_project_markdown(markdown_text)
+        source_hash = compute_blake3_content_hash(markdown_bytes)
+        corpus_path = f"notes/projects/{slug}.md"
+
+        # Upload OKF v0.2 page to S3 corpus/notes/projects/<slug>.md (auto-indexed by indexer-lambda).
+        s3.put_object(
+            Bucket=corpus_bucket,
+            Key=f"corpus/{corpus_path}",
+            Body=markdown_bytes,
+            ContentType="text/markdown; charset=utf-8",
+        )
+
+        now_iso = _now_iso()
+        duration_ms = int((time.monotonic() - started_ts) * 1000)
+        record.update(
+            {
+                "display_name": validated["display_name"],
+                "summary": validated["summary"],
+                "architectures": validated["architectures"],
+                "techniques": validated["techniques"],
+                "features": validated["features"],
+                "methods": validated["methods"],
+                "research_refs": validated["research_refs"],
+                "last_assessed_commit": actual_sha,
+                "latest_seen_commit": actual_sha,
+                "corpus_path": corpus_path,
+                "source_hash": source_hash,
+                "status": "ready",
+                "last_assessed_at": now_iso,
+                "updated_at": now_iso,
+                "assessment_count": int(record.get("assessment_count", 0)) + 1,
+            }
+        )
+        record.pop("status_reason", None)
+        record.pop("assessment_lease_run_id", None)
+        record.pop("assessment_lease_expires_at", None)
+        for opt in ("primary_language", "license"):
+            if opt in validated:
+                record[opt] = validated[opt]
+            else:
+                record.pop(opt, None)
+
+        if not _put_project_record(dynamo, table_name, record, expected_lease_run_id=run_id):
+            logger.warning("Lease superseded before commit for slug=%s run_id=%s", slug, run_id)
+            return {"slug": slug, "status": "skipped_stale_lease"}
+
+        _put_run_record(
+            dynamo,
+            table_name,
+            {
+                "run_id": run_id,
+                "slug": slug,
+                "trigger": validated_msg["trigger"],
+                "status": "ready",
+                "commit_sha": actual_sha,
+                "duration_ms": duration_ms,
+                "message": f"assessed with nanus ({nanus_cfg.provider}/{nanus_cfg.model})",
+                "started_at": validated_msg["enqueued_at"],
+                "completed_at": now_iso,
+            },
+        )
+        return {"slug": slug, "status": "ready", "corpus_path": corpus_path}
+    except Exception as exc:
+        now_iso = _now_iso()
+        duration_ms = int((time.monotonic() - started_ts) * 1000)
+        reason = f"Stage-2 assessment failed: {type(exc).__name__}"
+        is_final_attempt = receive_count >= max_receive_count
+        logger.exception(
+            "Stage-2 assessment failed for slug=%s run_id=%s attempt=%d/%d",
+            slug,
+            run_id,
+            receive_count,
+            max_receive_count,
+        )
+        if is_final_attempt:
+            # Release the lease and mark failed only on the terminal SQS attempt so intermediate
+            # SQS retries still hold the lease and actually re-run instead of skipping as stale.
+            record["status"] = "failed"
+            record["status_reason"] = reason
+            record["updated_at"] = now_iso
+            record.pop("assessment_lease_run_id", None)
+            record.pop("assessment_lease_expires_at", None)
+            _put_project_record(dynamo, table_name, record, expected_lease_run_id=run_id)
+        _put_run_record(
+            dynamo,
+            table_name,
+            {
+                "run_id": f"{run_id}-a{receive_count}" if not is_final_attempt else run_id,
+                "slug": slug,
+                "trigger": validated_msg["trigger"],
+                "status": "failed",
+                "commit_sha": commit_sha,
+                "duration_ms": duration_ms,
+                "error_code": "internal_error",
+                "message": reason,
+                "started_at": validated_msg["enqueued_at"],
+                "completed_at": now_iso,
+            },
+        )
+        raise
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def _put_project_record(
+    dynamo: Any,
+    table_name: str,
+    record: dict[str, Any],
+    *,
+    expected_lease_run_id: str | None = None,
+) -> bool:
+    checked = record.get("last_checked_at") or "0000-00-00T00:00:00Z"
+    kwargs: dict[str, Any] = {
+        "TableName": table_name,
+        "Item": {
+            "pk": {"S": f"PROJECT#{record['slug']}"},
+            "sk": {"S": "METADATA"},
+            "gsi1_pk": {"S": "PROJECTS"},
+            "gsi1_sk": {"S": f"{record['updated_at']}#{record['slug']}"},
+            "gsi2_pk": {"S": f"STATUS#{record['status']}"},
+            "gsi2_sk": {"S": f"{checked}#{record['slug']}"},
+            "status": {"S": record["status"]},
+            "payload_json": {"S": json.dumps(record, separators=(",", ":"))},
+        },
+    }
+    if expected_lease_run_id is not None:
+        kwargs["ConditionExpression"] = "attribute_exists(pk) AND lease_run_id = :run_id"
+        kwargs["ExpressionAttributeValues"] = {":run_id": {"S": expected_lease_run_id}}
+    try:
+        dynamo.put_item(**kwargs)
+        return True
+    except Exception as exc:
+        if expected_lease_run_id is not None and _is_conditional_check_failed(exc):
+            return False
+        raise
+
+
+def _put_run_record(dynamo: Any, table_name: str, run: dict[str, Any]) -> None:
+    ttl_epoch = int(time.time()) + 90 * 86_400
+    dynamo.put_item(
+        TableName=table_name,
+        Item={
+            "pk": {"S": f"ASSESSMENT#{run['slug']}"},
+            "sk": {"S": f"RUN#{run['started_at']}#{run['run_id']}"},
+            "payload_json": {"S": json.dumps(run, separators=(",", ":"))},
+            "ttl_epoch": {"N": str(ttl_epoch)},
+        },
+    )
+
+
+def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
+    """AWS Lambda SQS FIFO entrypoint (batchSize = 1)."""
+    table_name = os.environ["PROJECTS_TABLE_NAME"]
+    corpus_bucket = os.environ["CORPUS_BUCKET_NAME"]
+    llm_secret_arn = os.environ.get("NANUS_LLM_SECRET_ARN", "")
+    max_receive_count = max(1, int(os.environ.get("SQS_MAX_RECEIVE_COUNT", str(DEFAULT_SQS_MAX_RECEIVE_COUNT))))
+
+    dynamo = boto3.client("dynamodb")
+    s3 = boto3.client("s3")
+    secrets = boto3.client("secretsmanager")
+
+    failures: list[dict[str, str]] = []
+    for sqs_record in event.get("Records", []):
+        msg_id = str(sqs_record.get("messageId", ""))
+        attrs = sqs_record.get("attributes") or {}
+        try:
+            receive_count = max(1, int(attrs.get("ApproximateReceiveCount", "1")))
+        except (TypeError, ValueError):
+            receive_count = 1
+        try:
+            msg = json.loads(sqs_record["body"])
+            _process_record(
+                msg,
+                dynamo,
+                s3,
+                secrets,
+                table_name,
+                corpus_bucket,
+                llm_secret_arn,
+                receive_count=receive_count,
+                max_receive_count=max_receive_count,
+            )
+        except Exception:
+            logger.exception("Unhandled error processing SQS record messageId=%s", msg_id)
+            if msg_id:
+                failures.append({"itemIdentifier": msg_id})
+    return {"batchItemFailures": failures}

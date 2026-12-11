@@ -9,7 +9,9 @@ use api_lambda::router::ApiRouter;
 use lambda_http::{Error, Request, RequestExt, service_fn};
 use portal_aws::build_api_adapters;
 use portal_core::presign_service::PresignService;
+use portal_core::project_service::ProjectService;
 use portal_core::status_service::StatusService;
+use portal_core::taxonomy::TaxonomyCatalog;
 use tracing::info;
 
 #[tokio::main(flavor = "current_thread")]
@@ -22,6 +24,8 @@ async fn main() -> Result<(), Error> {
         &cfg.cloudfront_key_pair_id,
         &cfg.signing_key_secret_arn,
         &cfg.origin_verify_secret_arn,
+        &cfg.projects_table_name,
+        &cfg.project_verify_queue_url,
     )
     .await
     .map_err(|err| Error::from(err.to_string()))?;
@@ -35,9 +39,20 @@ async fn main() -> Result<(), Error> {
     )
     .map_err(|err| Error::from(err.to_string()))?;
     let status = StatusService::new(adapters.index_storage, Arc::clone(&adapters.clock));
+    let taxonomy =
+        Arc::new(TaxonomyCatalog::builtin().map_err(|err| Error::from(err.to_string()))?);
+    let projects = ProjectService::new(
+        adapters.projects,
+        adapters.project_queue,
+        Arc::clone(&adapters.clock),
+        taxonomy,
+        cfg.project_rate_limits,
+    )
+    .map_err(|err| Error::from(err.to_string()))?;
     let router = Arc::new(ApiRouter::new(
         presign,
         status,
+        projects,
         adapters.keys,
         adapters.clock,
         env!("CARGO_PKG_VERSION"),

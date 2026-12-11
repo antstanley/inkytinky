@@ -6,6 +6,8 @@ members = [
     "crates/portal-aws",
     "crates/api-lambda",
     "crates/indexer-lambda",
+    "crates/project-verifier-lambda",
+    "crates/project-watcher-lambda",
 ]
 
 [workspace.package]
@@ -51,10 +53,12 @@ okf-search = { git = "https://github.com/antstanley/okf-search.git", rev = "97c2
 
 async-trait = "0.1"
 aws-config = { version = "1.5", features = ["behavior-version-latest"] }
-aws_lambda_events = { version = "0.16", default-features = false, features = ["sqs"] }
+aws_lambda_events = { version = "0.16", default-features = false, features = ["sqs", "eventbridge"] }
 aws-sdk-cloudfront = "1.64"
+aws-sdk-dynamodb = "1.64"
 aws-sdk-s3 = "1.78"
 aws-sdk-secretsmanager = "1.64"
+aws-sdk-sqs = "1.60"
 base64 = "0.22"
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
 futures = "0.3"
@@ -65,6 +69,7 @@ lambda_runtime = "0.13"
 percent-encoding = "2.3"
 proptest = "1.11"
 rand = "0.8"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 rsa = { version = "0.9", features = ["sha2", "pem"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

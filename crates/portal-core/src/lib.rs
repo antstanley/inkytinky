@@ -10,11 +10,17 @@ pub mod indexer;
 pub mod manifest_diff;
 pub mod ports;
 pub mod presign_service;
+pub mod project_service;
+pub mod project_verifier;
+pub mod project_watcher;
+pub mod repo_url;
 pub mod scope;
 pub mod signer;
 pub mod status_service;
+pub mod taxonomy;
 
-use portal_types::{ErrorCode, ErrorEnvelope, TypeError};
+use portal_types::{ErrorCode, ErrorEnvelope, ProjectSlug, TypeError};
+use serde_json::{Map, Value};
 use thiserror::Error;
 
 /// Unified domain error enum for `portal-core`.
@@ -56,6 +62,12 @@ pub enum CoreError {
         /// Description of the conditional write mismatch.
         message: String,
     },
+    /// Submitted repository URL is already registered under an existing [`ProjectSlug`].
+    #[error("project already exists: {slug}")]
+    ProjectAlreadyExists {
+        /// Existing canonical slug for the already-tracked repository.
+        slug: ProjectSlug,
+    },
     /// Upstream storage, secrets, or CDN adapter failed transiently or unexpectedly.
     #[error("upstream error: {message}")]
     Upstream {
@@ -86,7 +98,7 @@ impl CoreError {
             Self::NotFound { .. } => ErrorCode::NotFound,
             Self::Forbidden { .. } => ErrorCode::Forbidden,
             Self::IndexNotReady { .. } => ErrorCode::IndexNotReady,
-            Self::Conflict { .. } => ErrorCode::Conflict,
+            Self::Conflict { .. } | Self::ProjectAlreadyExists { .. } => ErrorCode::Conflict,
             Self::RateLimited { .. } => ErrorCode::RateLimited,
             Self::Upstream { .. } => ErrorCode::UpstreamError,
             Self::Internal { .. } => ErrorCode::InternalError,
@@ -108,13 +120,19 @@ impl CoreError {
             | Self::Forbidden { .. }
             | Self::IndexNotReady { .. } => self.to_string(),
             Self::Conflict { .. } => "request conflict; retry shortly".to_owned(),
-            Self::RateLimited { .. } => {
-                "upstream service temporarily throttled; retry shortly".to_owned()
+            Self::ProjectAlreadyExists { slug } => {
+                format!("repository is already tracked under project '{slug}'")
             }
+            Self::RateLimited { .. } => "rate limit exceeded; retry shortly".to_owned(),
             Self::Upstream { .. } => "upstream service unavailable".to_owned(),
             Self::Internal { .. } => "internal server error".to_owned(),
         };
-        let envelope = ErrorEnvelope::new(code, public_message);
+        let mut envelope = ErrorEnvelope::new(code, public_message);
+        if let Self::ProjectAlreadyExists { slug } = self {
+            let mut details = Map::new();
+            details.insert("slug".to_owned(), Value::String(slug.as_str().to_owned()));
+            envelope = envelope.with_details(details);
+        }
         assert_eq!(envelope.code, code);
         assert_ne!(envelope.message.trim(), "");
         envelope

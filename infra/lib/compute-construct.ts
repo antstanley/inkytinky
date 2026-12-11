@@ -4,9 +4,11 @@ import { fileURLToPath } from 'node:url';
 import { Duration } from 'aws-cdk-lib';
 import { HttpApi, HttpMethod } from 'aws-cdk-lib/aws-apigatewayv2';
 import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
+import type { Table } from 'aws-cdk-lib/aws-dynamodb';
 import { Effect, PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { Architecture, Code, Function as LambdaFunction, Runtime } from 'aws-cdk-lib/aws-lambda';
 import type { Bucket } from 'aws-cdk-lib/aws-s3';
+import type { Queue } from 'aws-cdk-lib/aws-sqs';
 import { Construct } from 'constructs';
 
 import {
@@ -19,6 +21,8 @@ import {
 export interface ComputeConstructProps {
   readonly config: PortalStackConfig;
   readonly corpusDataBucket: Bucket;
+  readonly projectsTable: Table;
+  readonly projectVerifyQueue: Queue;
 }
 
 /**
@@ -35,7 +39,7 @@ export class ComputeConstruct extends Construct {
 
   constructor(scope: Construct, id: string, props: ComputeConstructProps) {
     super(scope, id);
-    const { config, corpusDataBucket } = props;
+    const { config, corpusDataBucket, projectsTable, projectVerifyQueue } = props;
 
     this.apiLambda = new LambdaFunction(this, 'ApiLambda', {
       runtime: Runtime.PROVIDED_AL2023,
@@ -49,6 +53,8 @@ export class ComputeConstruct extends Construct {
         SIGNING_KEY_SECRET_ARN: config.signingKeySecretArn,
         ORIGIN_VERIFY_SECRET_ARN: config.originVerifySecretArn,
         SIGNED_URL_TTL_SECONDS: String(config.signedUrlTtlSeconds),
+        PROJECTS_TABLE_NAME: projectsTable.tableName,
+        PROJECT_VERIFY_QUEUE_URL: projectVerifyQueue.queueUrl,
         RUST_LOG: 'info,portal_core=info,api_lambda=info',
       },
     });
@@ -70,7 +76,13 @@ export class ComputeConstruct extends Construct {
       },
     });
 
-    grantApiLeastPrivilege(this.apiLambda, corpusDataBucket, config);
+    grantApiLeastPrivilege(
+      this.apiLambda,
+      corpusDataBucket,
+      projectsTable,
+      projectVerifyQueue,
+      config,
+    );
     grantIndexerLeastPrivilege(this.indexerLambda, corpusDataBucket);
 
     const integration = new HttpLambdaIntegration('ApiLambdaIntegration', this.apiLambda);
@@ -123,6 +135,8 @@ function resolveLambdaCode(dir: string | undefined): Code {
 function grantApiLeastPrivilege(
   apiLambda: LambdaFunction,
   corpusDataBucket: Bucket,
+  projectsTable: Table,
+  projectVerifyQueue: Queue,
   config: PortalStackConfig,
 ): void {
   apiLambda.addToRolePolicy(
@@ -155,6 +169,30 @@ function grantApiLeastPrivilege(
       effect: Effect.ALLOW,
       actions: ['secretsmanager:GetSecretValue'],
       resources: [config.signingKeySecretArn, config.originVerifySecretArn],
+    }),
+  );
+  apiLambda.addToRolePolicy(
+    new PolicyStatement({
+      effect: Effect.ALLOW,
+      actions: [
+        'dynamodb:GetItem',
+        'dynamodb:Query',
+        'dynamodb:PutItem',
+        'dynamodb:UpdateItem',
+        'dynamodb:TransactWriteItems',
+      ],
+      resources: [
+        projectsTable.tableArn,
+        `${projectsTable.tableArn}/index/GSI1`,
+        `${projectsTable.tableArn}/index/GSI2`,
+      ],
+    }),
+  );
+  apiLambda.addToRolePolicy(
+    new PolicyStatement({
+      effect: Effect.ALLOW,
+      actions: ['sqs:SendMessage'],
+      resources: [projectVerifyQueue.queueArn],
     }),
   );
 }

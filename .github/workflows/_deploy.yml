@@ -49,9 +49,11 @@ jobs:
 
       - name: Build arm64 Rust Lambda binaries
         run: |
-          cargo lambda build --release --arm64 --output-format binary --bin api-lambda --bin indexer-lambda
+          cargo lambda build --release --arm64 --output-format binary --bin api-lambda --bin indexer-lambda --bin project-verifier-lambda --bin project-watcher-lambda
           test -x target/lambda/api-lambda/bootstrap
           test -x target/lambda/indexer-lambda/bootstrap
+          test -x target/lambda/project-verifier-lambda/bootstrap
+          test -x target/lambda/project-watcher-lambda/bootstrap
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6.1.1
@@ -95,6 +97,12 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
+      - name: Set up QEMU for arm64 Lambda container build
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
       - name: Deploy AWS CDK PortalStack
         env:
           AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
@@ -108,6 +116,15 @@ jobs:
           HOSTED_ZONE_NAME: ${{ vars.HOSTED_ZONE_NAME }}
           API_LAMBDA_CODE_DIR: ../target/lambda/api-lambda
           INDEXER_LAMBDA_CODE_DIR: ../target/lambda/indexer-lambda
+          PROJECT_VERIFIER_LAMBDA_CODE_DIR: ../target/lambda/project-verifier-lambda
+          PROJECT_WATCHER_LAMBDA_CODE_DIR: ../target/lambda/project-watcher-lambda
+          PROJECT_ASSESSOR_IMAGE_DIR: ..
+          NANUS_LLM_SECRET_ARN: ${{ secrets.NANUS_LLM_SECRET_ARN }}
+          NANUS_PROVIDER: ${{ vars.NANUS_PROVIDER }}
+          NANUS_MODEL: ${{ vars.NANUS_MODEL }}
+          NANUS_BASE_URL: ${{ vars.NANUS_BASE_URL }}
+          NANUS_CONTEXT_MODE: ${{ vars.NANUS_CONTEXT_MODE }}
+          NANUS_STREAM_USAGE: ${{ vars.NANUS_STREAM_USAGE }}
         run: |
           pnpm --filter infra exec cdk deploy "InklingPortalStack-${CDK_ENV_NAME}" \
             --require-approval never \
