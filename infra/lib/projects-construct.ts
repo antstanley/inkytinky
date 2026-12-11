@@ -75,7 +75,6 @@ export class ProjectsConstruct extends Construct {
     const removalPolicy = config.envName === 'prod' ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY;
 
     this.projectsTable = new Table(this, 'ProjectsTable', {
-      tableName: `inkling-projects-${config.envName}`,
       partitionKey: { name: 'pk', type: AttributeType.STRING },
       sortKey: { name: 'sk', type: AttributeType.STRING },
       billingMode: BillingMode.PAY_PER_REQUEST,
