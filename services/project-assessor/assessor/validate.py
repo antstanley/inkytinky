@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -11,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 CORPUS_DOCUMENT_BYTES_MAX = 4_194_304
+CORPUS_PATH_BYTES_MAX = 1_024
 PROJECT_DIMENSION_ITEMS_MAX = 32
 PROJECT_RESEARCH_REFS_MAX = 64
 
@@ -19,10 +19,21 @@ NANUS_COMMIT = "81f2788105f51dd0d0231e567a2f23ae67e955ba"
 NANUS_BUILTIN_PROVIDERS = frozenset({"deepseek", "zai", "anthropic", "openai", "inception"})
 NANUS_ALLOWED_CONTEXT_MODES = frozenset({"managed", "legacy"})
 NANUS_CUSTOM_PROVIDER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+PROJECT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,126}[a-z0-9]$")
+RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+GIT_COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+ALLOWED_CLONE_HOSTS = frozenset({"github.com", "gitlab.com", "bitbucket.org", "tangled.org", "tangled.sh"})
 
 ALLOWED_ARCHITECTURES = frozenset(
     {"cuda", "metal", "cpu", "vulkan", "webgpu", "rocm", "tpu", "mlx", "other"}
 )
+ARCHITECTURE_SYNONYMS: dict[str, str] = {
+    "nvidia": "cuda",
+    "apple-silicon": "metal",
+    "apple_silicon": "metal",
+    "wgpu": "webgpu",
+    "hip": "rocm",
+}
 ALLOWED_RELEVANCE = frozenset({"high", "medium", "low"})
 REQUIRED_OKF_SECTIONS = (
     "## Overview & Architecture",
@@ -31,7 +42,36 @@ REQUIRED_OKF_SECTIONS = (
     "## Correctness & Evaluation",
     "## Quick Start & Usage",
 )
-CORPUS_PATH_RE = re.compile(r"^(?!/)(?!.*\\)(?!.*//)(?!\.\.?(/|$))(?!.*/\.\.?(/|$))[^\x00-\x1f]+\.md$")
+CORPUS_PATH_RE = re.compile(
+    r"^(?!/)(?!.*\\)(?!.*//)(?!\.\.?(/|$))(?!.*/\.\.?(/|$))[^\x00-\x1f\x7f]+\.md$"
+)
+
+
+def validate_assess_message(msg: Any) -> dict[str, Any]:
+    """Validates untrusted SQS ProjectAssessMessage fields before touching /tmp or git."""
+    if not isinstance(msg, dict):
+        raise ValueError("ProjectAssessMessage must be a JSON object")
+    slug = msg.get("slug")
+    run_id = msg.get("run_id")
+    commit_sha = msg.get("commit_sha")
+    clone_url = msg.get("clone_url")
+    if not isinstance(slug, str) or not PROJECT_SLUG_RE.match(slug):
+        raise ValueError("Invalid project slug in assessment message")
+    if not isinstance(run_id, str) or not RUN_ID_RE.match(run_id):
+        raise ValueError("Invalid run_id in assessment message")
+    if not isinstance(commit_sha, str) or not GIT_COMMIT_SHA_RE.match(commit_sha):
+        raise ValueError("Invalid commit_sha in assessment message")
+    if not isinstance(clone_url, str) or not clone_url.startswith("https://"):
+        raise ValueError("clone_url must use https://")
+    after_scheme = clone_url[len("https://") :]
+    host = after_scheme.split("/", 1)[0].lower()
+    if (
+        host not in ALLOWED_CLONE_HOSTS
+        or any(ch in clone_url for ch in ("?", "#", "\\"))
+        or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in clone_url)
+    ):
+        raise ValueError(f"Disallowed or unsafe clone_url host: {host!r}")
+    return msg
 
 
 @dataclass(frozen=True)
@@ -249,36 +289,60 @@ class TaxonomyNormalizer:
         return term_id.replace("-", " ").title()
 
 
+def _coerce_string_list(raw_value: Any, field_name: str) -> list[str]:
+    if raw_value is None:
+        return []
+    if not isinstance(raw_value, list):
+        raise ValueError(f"AssessmentOutput field {field_name!r} must be a JSON array")
+    return [item for item in raw_value if isinstance(item, str) and item.strip()]
+
+
+def _is_valid_corpus_path(candidate: str) -> bool:
+    return (
+        len(candidate.encode("utf-8")) <= CORPUS_PATH_BYTES_MAX
+        and bool(CORPUS_PATH_RE.match(candidate))
+    )
+
+
 def validate_assessment_output(
     raw: dict[str, Any],
     taxonomy: TaxonomyNormalizer,
     known_corpus_paths: set[str] | None = None,
 ) -> dict[str, Any]:
     """Validates and normalizes nanus's AssessmentOutput against canonical bounds and taxonomy."""
-    display_name = str(raw.get("display_name", "")).strip()
-    summary = str(raw.get("summary", "")).strip()
+    if not isinstance(raw, dict):
+        raise ValueError("AssessmentOutput must be a JSON object")
+    raw_name = raw.get("display_name")
+    raw_summary = raw.get("summary")
+    display_name = raw_name.strip() if isinstance(raw_name, str) else ""
+    summary = raw_summary.strip() if isinstance(raw_summary, str) else ""
     if not display_name or not summary:
         raise ValueError("AssessmentOutput requires non-empty display_name and summary")
 
-    arches = sorted(
-        {
-            str(a).strip().lower()
-            for a in raw.get("architectures", [])
-            if str(a).strip().lower() in ALLOWED_ARCHITECTURES
-        }
-    )
-    if not arches:
-        arches = ["other"]
+    raw_arches = _coerce_string_list(raw.get("architectures"), "architectures")
+    normalized_arches: set[str] = set()
+    for entry in raw_arches:
+        lowered = entry.strip().lower()
+        canonical = ARCHITECTURE_SYNONYMS.get(lowered, lowered)
+        if canonical in ALLOWED_ARCHITECTURES:
+            normalized_arches.add(canonical)
+    arches = sorted(normalized_arches) or ["other"]
 
-    techniques = taxonomy.normalize_list("technique", list(raw.get("techniques", [])))
-    features = taxonomy.normalize_list("feature", list(raw.get("features", [])))
-    methods = taxonomy.normalize_list("method", list(raw.get("methods", [])))
+    techniques = taxonomy.normalize_list(
+        "technique", _coerce_string_list(raw.get("techniques"), "techniques")
+    )
+    features = taxonomy.normalize_list(
+        "feature", _coerce_string_list(raw.get("features"), "features")
+    )
+    methods = taxonomy.normalize_list(
+        "method", _coerce_string_list(raw.get("methods"), "methods")
+    )
 
     # Collect verified research refs + auto-include corpus notes linked from normalized taxonomy terms.
     ref_set: set[str] = set()
-    for path in raw.get("research_refs", []):
-        candidate = str(path).strip()
-        if not CORPUS_PATH_RE.match(candidate):
+    for path in _coerce_string_list(raw.get("research_refs"), "research_refs"):
+        candidate = path.strip()
+        if not _is_valid_corpus_path(candidate):
             continue
         if known_corpus_paths is None or candidate in known_corpus_paths:
             ref_set.add(candidate)
@@ -286,12 +350,13 @@ def validate_assessment_output(
     for kind, ids in (("technique", techniques), ("feature", features), ("method", methods)):
         for term_id in ids:
             linked = taxonomy.corpus_path_for(kind, term_id)
-            if linked and CORPUS_PATH_RE.match(linked):
+            if linked and _is_valid_corpus_path(linked):
                 if known_corpus_paths is None or linked in known_corpus_paths:
                     ref_set.add(linked)
 
     research_refs = sorted(ref_set)[:PROJECT_RESEARCH_REFS_MAX]
-    relevance = str(raw.get("inkling_relevance", "medium")).strip().lower()
+    raw_rel = raw.get("inkling_relevance")
+    relevance = raw_rel.strip().lower() if isinstance(raw_rel, str) else "medium"
     if relevance not in ALLOWED_RELEVANCE:
         relevance = "medium"
 
@@ -325,12 +390,12 @@ def validate_okf_project_markdown(markdown: str) -> bytes:
         raise ValueError("OKF v0.2 frontmatter missing closing '---'")
     frontmatter, body = parts
     for required_field in ("type:", "title:", "resource:"):
-        if required_field not in frontmatter:
+        if not re.search(rf"(?m)^{re.escape(required_field)}\s*\S", frontmatter):
             raise ValueError(f"OKF v0.2 frontmatter missing required field '{required_field}'")
     if len(body.strip()) < 200:
         raise ValueError("OKF v0.2 document body is unexpectedly short (minimum 200 chars)")
     for section in REQUIRED_OKF_SECTIONS:
-        if section not in body:
+        if not re.search(rf"(?m)^{re.escape(section)}\s*$", body):
             raise ValueError(f"OKF v0.2 project page missing required section '{section}'")
     return encoded
 
@@ -339,9 +404,9 @@ def compute_blake3_content_hash(payload: bytes) -> str:
     """Computes algorithm-qualified BLAKE3 digest matching okf-search ContentHash."""
     try:
         from blake3 import blake3 as blake3_hasher  # type: ignore[import-not-found]
-
-        digest = blake3_hasher(payload).hexdigest()
-    except ImportError:
-        # Fallback only for minimal local test environments without compiled blake3 wheel.
-        digest = hashlib.sha256(payload).hexdigest()
+    except ImportError as exc:
+        raise RuntimeError(
+            "blake3 package is required to compute canonical ContentHash digests"
+        ) from exc
+    digest = blake3_hasher(payload).hexdigest()
     return f"blake3:{digest}"

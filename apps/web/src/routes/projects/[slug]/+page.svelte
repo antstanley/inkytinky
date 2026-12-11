@@ -17,9 +17,12 @@
 
   let slug = $derived(page.params.slug ?? '');
 
+  const PROJECT_POLL_FAILURES_MAX = 6;
+
   let detail = $state<ProjectDetailResponse | null>(null);
   let loading = $state(true);
   let errorMessage = $state<string | null>(null);
+  let pollErrorMessage = $state<string | null>(null);
 
   let loadedDoc = $state<LoadedDocument | null>(null);
   let docLoading = $state(false);
@@ -33,8 +36,10 @@
 
     const controller = new AbortController();
     let timerId: ReturnType<typeof setTimeout> | null = null;
+    let consecutivePollFailures = 0;
     loading = true;
     errorMessage = null;
+    pollErrorMessage = null;
     detail = null;
 
     async function fetchDetail(): Promise<void> {
@@ -45,6 +50,8 @@
       if (res.ok) {
         detail = res.value;
         errorMessage = null;
+        pollErrorMessage = null;
+        consecutivePollFailures = 0;
         loading = false;
         if (isProjectInProgress(res.value.project.status)) {
           timerId = setTimeout(() => {
@@ -52,7 +59,17 @@
           }, PROJECT_POLL_INTERVAL_MS);
         }
       } else {
-        errorMessage = res.error.message;
+        if (detail !== null && isProjectInProgress(detail.project.status)) {
+          consecutivePollFailures += 1;
+          pollErrorMessage = `Live status refresh failed (${res.error.message}).`;
+          if (consecutivePollFailures < PROJECT_POLL_FAILURES_MAX) {
+            timerId = setTimeout(() => {
+              void fetchDetail();
+            }, PROJECT_POLL_INTERVAL_MS);
+          }
+        } else {
+          errorMessage = res.error.message;
+        }
         loading = false;
       }
     }
@@ -186,6 +203,9 @@
           <code>nanus</code> inside an isolated Lambda microVM to publish an OKF v0.2 project page.
           This page refreshes automatically every 5 seconds.
         </p>
+        {#if pollErrorMessage !== null}
+          <p class="poll-warning" role="alert">{pollErrorMessage}</p>
+        {/if}
       </section>
     {:else if project.status === 'rejected' || project.status === 'failed'}
       <section class="failure-banner" role="alert">
@@ -203,6 +223,11 @@
             <div class="status-box warning" role="status">
               OKF v0.2 corpus note (<code>{project.corpus_path}</code>) is not yet available locally:
               {docError}
+            </div>
+          {:else if loadedDoc !== null && loadedDoc.verification.status === 'mismatch'}
+            <div class="status-box error" role="alert">
+              Integrity check failed: downloaded OKF v0.2 project page digest does not match the
+              indexed BLAKE3 hash. Prose has been withheld.
             </div>
           {:else if loadedDoc !== null && loadedDoc.html !== null}
             <article class="prose project-prose">
@@ -466,6 +491,10 @@
   .failure-banner p {
     margin: 6px 0 0;
     color: var(--ink-secondary);
+  }
+
+  .progress-banner .poll-warning {
+    color: var(--status-danger);
   }
 
   .detail-grid {

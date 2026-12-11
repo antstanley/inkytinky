@@ -37,6 +37,8 @@ const DnsHostnameSchema = v.pipe(
   v.regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/),
 );
 const HostedZoneIdSchema = v.pipe(NonEmptyStringSchema, v.regex(/^Z[A-Z0-9]+$/));
+const NANUS_BUILTIN_PROVIDERS = new Set(['anthropic', 'openai', 'deepseek', 'zai', 'inception']);
+const NANUS_CUSTOM_PROVIDER_REGEX = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 const PortalStackConfigSchema = v.strictObject({
   envName: v.optional(v.picklist(['dev', 'staging', 'prod']), 'dev'),
@@ -135,10 +137,33 @@ export function parsePortalStackConfig(raw: unknown): PortalStackConfig {
       `domainName (${cfg.domainName}) must equal or be a subdomain of hostedZoneName (${cfg.hostedZoneName})`,
     );
   }
+  const normalizedProvider = cfg.nanusProvider.trim().toLowerCase();
+  if (!NANUS_BUILTIN_PROVIDERS.has(normalizedProvider)) {
+    if (!NANUS_CUSTOM_PROVIDER_REGEX.test(normalizedProvider)) {
+      throw new Error(
+        `Custom nanusProvider (${cfg.nanusProvider}) must match ^[a-z0-9][a-z0-9_-]{0,63}$`,
+      );
+    }
+    if (
+      cfg.nanusBaseUrl === undefined ||
+      (!cfg.nanusBaseUrl.startsWith('http://') && !cfg.nanusBaseUrl.startsWith('https://'))
+    ) {
+      throw new Error(
+        `Custom nanusProvider (${normalizedProvider}) requires an http:// or https:// nanusBaseUrl`,
+      );
+    }
+  } else if (
+    cfg.nanusBaseUrl !== undefined &&
+    !cfg.nanusBaseUrl.startsWith('http://') &&
+    !cfg.nanusBaseUrl.startsWith('https://')
+  ) {
+    throw new Error('nanusBaseUrl must start with http:// or https://');
+  }
   // AWS::CloudFront::PublicKey rejects EncodedKey values lacking a trailing LF newline.
   const normalizedPem = `${cfg.signingPublicKeyPem.replaceAll('\r\n', '\n').trim()}\n`;
   return {
     ...cfg,
+    nanusProvider: normalizedProvider,
     signingPublicKeyPem: normalizedPem,
   };
 }

@@ -206,3 +206,49 @@ async fn stage_one_verifier_deduplicates_inflight_and_short_circuits_unchanged()
     // Still only 1 assess message total — LLM microVM was NOT invoked for unchanged commit!
     assert_eq!(queue.assess_messages().len(), 1);
 }
+
+#[tokio::test]
+async fn submit_deduplicates_case_variant_repo_urls_and_counts_arches_once_per_project() {
+    let TestHarness {
+        svc, store, clock, ..
+    } = build_service();
+    let first = svc
+        .submit_project(
+            &SubmitProjectRequest {
+                repo_url: "https://github.com/AntStanley/Inky-Case".to_owned(),
+            },
+            "client-1",
+        )
+        .await
+        .unwrap();
+    let dup = svc
+        .submit_project(
+            &SubmitProjectRequest {
+                repo_url: "https://github.com/antstanley/inky-case".to_owned(),
+            },
+            "client-2",
+        )
+        .await;
+    assert!(matches!(
+        dup,
+        Err(CoreError::ProjectAlreadyExists { ref slug }) if slug == &first.project.slug
+    ));
+
+    let mut rec = store
+        .get_project(&first.project.slug)
+        .await
+        .unwrap()
+        .unwrap();
+    rec.status = ProjectStatus::Ready;
+    rec.architectures = vec![ProjectArchitecture::Cuda, ProjectArchitecture::Cuda];
+    rec.updated_at = clock.now_utc();
+    store.insert_direct(rec);
+
+    let matrix = svc.get_matrix(&[]).await.unwrap();
+    let cuda_count = matrix
+        .architectures
+        .iter()
+        .find(|a| a.architecture == ProjectArchitecture::Cuda)
+        .map(|a| a.count);
+    assert_eq!(cuda_count, Some(1));
+}

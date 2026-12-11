@@ -80,6 +80,6 @@ Distill prerequisites, environment flags, and build/run commands from the reposi
 
 ## Corpus References & Further Reading
 
-- [<Corpus Note Title>](../<relative-path.md) — <Why this corpus document relates to this project's techniques or architecture.>
+- [<Corpus Note Title>](../<relative-path.md>) — <Why this corpus document relates to this project's techniques or architecture.>
 
 [^repo]: Source repository inspected at commit `<short-sha>`: <https://canonical-repo-url>

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -21,13 +22,20 @@ from assessor.validate import (
     load_nanus_config,
     nanus_credential_env_var,
     render_nanus_config_toml,
+    validate_assess_message,
     validate_assessment_output,
     validate_okf_project_markdown,
 )
 
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+
 WORK_ROOT = Path("/tmp/work")
 DEFAULT_TAXONOMY_PATH = Path(__file__).resolve().parent.parent / "config" / "project-taxonomy.json"
 DEFAULT_TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "config" / "project-page-template.md"
+CORPUS_CATALOG_DOCS_MAX = 2_500
+CORPUS_LIST_PAGES_MAX = 50
+DEFAULT_SQS_MAX_RECEIVE_COUNT = 3
 
 
 def _now_iso() -> str:
@@ -75,7 +83,7 @@ def _build_nanus_prompt(
     )
 
 
-def _shallow_clone(clone_url: str, expected_sha: str, target_dir: Path) -> None:
+def _shallow_clone(clone_url: str, expected_sha: str, target_dir: Path) -> str:
     cmd = [
         "git",
         "-c",
@@ -83,13 +91,20 @@ def _shallow_clone(clone_url: str, expected_sha: str, target_dir: Path) -> None:
         "-c",
         "protocol.file.allow=never",
         "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "credential.helper=",
+        "-c",
         "core.symlinks=false",
+        "-c",
+        "submodule.recurse=false",
         "clone",
         "--depth",
         "1",
         "--single-branch",
         "--no-tags",
         "--filter=blob:limit=1m",
+        "--",
         clone_url,
         str(target_dir),
     ]
@@ -120,6 +135,14 @@ def _shallow_clone(clone_url: str, expected_sha: str, target_dir: Path) -> None:
             capture_output=True,
             text=True,
         )
+        head = subprocess.run(
+            ["git", "-C", str(target_dir), "rev-parse", "HEAD"],
+            check=True,
+            timeout=15,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    return head
 
 
 def _run_nanus_agent(
@@ -179,12 +202,68 @@ def _load_secret(secrets_client: Any, secret_arn: str, *, optional: bool) -> str
 
 
 def _load_corpus_catalog(s3_client: Any, bucket: str) -> list[str]:
+    """Resolves the complete admitted corpus path catalog from `index-state/scope.json`
+    by combining explicit `include_paths` with S3 listings of every `include_prefixes` directory.
+    """
     try:
         obj = s3_client.get_object(Bucket=bucket, Key="index-state/scope.json")
         scope = json.loads(obj["Body"].read().decode("utf-8"))
-        return sorted(set(scope.get("include_paths", [])))
     except Exception:
+        logger.warning("Could not load index-state/scope.json from s3://%s", bucket, exc_info=True)
         return []
+
+    excluded = {str(p) for p in scope.get("exclude_paths", []) if isinstance(p, str)}
+    paths: set[str] = {
+        str(p)
+        for p in scope.get("include_paths", [])
+        if isinstance(p, str) and p.endswith(".md") and p not in excluded
+    }
+
+    pages_used = 0
+    for raw_prefix in scope.get("include_prefixes", []):
+        if not isinstance(raw_prefix, str) or not raw_prefix.strip():
+            continue
+        s3_prefix = f"corpus/{raw_prefix.lstrip('/')}"
+        token: str | None = None
+        while pages_used < CORPUS_LIST_PAGES_MAX and len(paths) < CORPUS_CATALOG_DOCS_MAX:
+            kwargs: dict[str, Any] = {"Bucket": bucket, "Prefix": s3_prefix, "MaxKeys": 1000}
+            if token:
+                kwargs["ContinuationToken"] = token
+            try:
+                resp = s3_client.list_objects_v2(**kwargs)
+            except Exception:
+                logger.warning(
+                    "Could not list s3://%s/%s while building corpus catalog",
+                    bucket,
+                    s3_prefix,
+                    exc_info=True,
+                )
+                break
+            pages_used += 1
+            for entry in resp.get("Contents", []):
+                key = str(entry.get("Key", ""))
+                if not key.startswith("corpus/") or not key.endswith(".md"):
+                    continue
+                rel_path = key[len("corpus/") :]
+                if rel_path not in excluded:
+                    paths.add(rel_path)
+                    if len(paths) >= CORPUS_CATALOG_DOCS_MAX:
+                        break
+            if resp.get("IsTruncated") and resp.get("NextContinuationToken"):
+                token = str(resp["NextContinuationToken"])
+            else:
+                break
+
+    return sorted(paths)[:CORPUS_CATALOG_DOCS_MAX]
+
+
+def _is_conditional_check_failed(exc: Exception) -> bool:
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        code = response.get("Error", {}).get("Code")
+        if code == "ConditionalCheckFailedException":
+            return True
+    return type(exc).__name__ == "ConditionalCheckFailedException"
 
 
 def _process_record(
@@ -195,10 +274,14 @@ def _process_record(
     table_name: str,
     corpus_bucket: str,
     llm_secret_arn: str,
+    *,
+    receive_count: int = 1,
+    max_receive_count: int = DEFAULT_SQS_MAX_RECEIVE_COUNT,
 ) -> dict[str, Any]:
-    slug = str(msg["slug"])
-    run_id = str(msg["run_id"])
-    commit_sha = str(msg["commit_sha"])
+    validated_msg = validate_assess_message(msg)
+    slug = str(validated_msg["slug"])
+    run_id = str(validated_msg["run_id"])
+    commit_sha = str(validated_msg["commit_sha"])
     started_ts = time.monotonic()
 
     # Paired lease verification: ensure this run_id holds the active DynamoDB deduplication lease.
@@ -220,7 +303,7 @@ def _process_record(
 
     try:
         work_dir.mkdir(parents=True, exist_ok=True)
-        _shallow_clone(str(msg["clone_url"]), commit_sha, repo_dir)
+        actual_sha = _shallow_clone(str(validated_msg["clone_url"]), commit_sha, repo_dir)
 
         taxonomy_text = DEFAULT_TAXONOMY_PATH.read_text(encoding="utf-8")
         template_text = DEFAULT_TEMPLATE_PATH.read_text(encoding="utf-8")
@@ -234,8 +317,9 @@ def _process_record(
             llm_secret_arn,
             optional=nanus_cfg.is_custom_provider,
         )
+        prompt_msg = {**validated_msg, "commit_sha": actual_sha}
         prompt = _build_nanus_prompt(
-            msg=msg,
+            msg=prompt_msg,
             repo_dir=repo_dir,
             taxonomy_json=taxonomy_text,
             template_md=template_text,
@@ -276,8 +360,8 @@ def _process_record(
                 "features": validated["features"],
                 "methods": validated["methods"],
                 "research_refs": validated["research_refs"],
-                "last_assessed_commit": commit_sha,
-                "latest_seen_commit": commit_sha,
+                "last_assessed_commit": actual_sha,
+                "latest_seen_commit": actual_sha,
                 "corpus_path": corpus_path,
                 "source_hash": source_hash,
                 "status": "ready",
@@ -292,20 +376,25 @@ def _process_record(
         for opt in ("primary_language", "license"):
             if opt in validated:
                 record[opt] = validated[opt]
+            else:
+                record.pop(opt, None)
 
-        _put_project_record(dynamo, table_name, record)
+        if not _put_project_record(dynamo, table_name, record, expected_lease_run_id=run_id):
+            logger.warning("Lease superseded before commit for slug=%s run_id=%s", slug, run_id)
+            return {"slug": slug, "status": "skipped_stale_lease"}
+
         _put_run_record(
             dynamo,
             table_name,
             {
                 "run_id": run_id,
                 "slug": slug,
-                "trigger": msg["trigger"],
+                "trigger": validated_msg["trigger"],
                 "status": "ready",
-                "commit_sha": commit_sha,
+                "commit_sha": actual_sha,
                 "duration_ms": duration_ms,
                 "message": f"assessed with nanus ({nanus_cfg.provider}/{nanus_cfg.model})",
-                "started_at": msg["enqueued_at"],
+                "started_at": validated_msg["enqueued_at"],
                 "completed_at": now_iso,
             },
         )
@@ -314,25 +403,36 @@ def _process_record(
         now_iso = _now_iso()
         duration_ms = int((time.monotonic() - started_ts) * 1000)
         reason = f"Stage-2 assessment failed: {type(exc).__name__}"
-        record["status"] = "failed"
-        record["status_reason"] = reason
-        record["updated_at"] = now_iso
-        record.pop("assessment_lease_run_id", None)
-        record.pop("assessment_lease_expires_at", None)
-        _put_project_record(dynamo, table_name, record)
+        is_final_attempt = receive_count >= max_receive_count
+        logger.exception(
+            "Stage-2 assessment failed for slug=%s run_id=%s attempt=%d/%d",
+            slug,
+            run_id,
+            receive_count,
+            max_receive_count,
+        )
+        if is_final_attempt:
+            # Release the lease and mark failed only on the terminal SQS attempt so intermediate
+            # SQS retries still hold the lease and actually re-run instead of skipping as stale.
+            record["status"] = "failed"
+            record["status_reason"] = reason
+            record["updated_at"] = now_iso
+            record.pop("assessment_lease_run_id", None)
+            record.pop("assessment_lease_expires_at", None)
+            _put_project_record(dynamo, table_name, record, expected_lease_run_id=run_id)
         _put_run_record(
             dynamo,
             table_name,
             {
-                "run_id": run_id,
+                "run_id": f"{run_id}-a{receive_count}" if not is_final_attempt else run_id,
                 "slug": slug,
-                "trigger": msg["trigger"],
+                "trigger": validated_msg["trigger"],
                 "status": "failed",
                 "commit_sha": commit_sha,
                 "duration_ms": duration_ms,
                 "error_code": "internal_error",
                 "message": reason,
-                "started_at": msg["enqueued_at"],
+                "started_at": validated_msg["enqueued_at"],
                 "completed_at": now_iso,
             },
         )
@@ -341,11 +441,17 @@ def _process_record(
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
-def _put_project_record(dynamo: Any, table_name: str, record: dict[str, Any]) -> None:
+def _put_project_record(
+    dynamo: Any,
+    table_name: str,
+    record: dict[str, Any],
+    *,
+    expected_lease_run_id: str | None = None,
+) -> bool:
     checked = record.get("last_checked_at") or "0000-00-00T00:00:00Z"
-    dynamo.put_item(
-        TableName=table_name,
-        Item={
+    kwargs: dict[str, Any] = {
+        "TableName": table_name,
+        "Item": {
             "pk": {"S": f"PROJECT#{record['slug']}"},
             "sk": {"S": "METADATA"},
             "gsi1_pk": {"S": "PROJECTS"},
@@ -355,7 +461,17 @@ def _put_project_record(dynamo: Any, table_name: str, record: dict[str, Any]) ->
             "status": {"S": record["status"]},
             "payload_json": {"S": json.dumps(record, separators=(",", ":"))},
         },
-    )
+    }
+    if expected_lease_run_id is not None:
+        kwargs["ConditionExpression"] = "attribute_exists(pk) AND lease_run_id = :run_id"
+        kwargs["ExpressionAttributeValues"] = {":run_id": {"S": expected_lease_run_id}}
+    try:
+        dynamo.put_item(**kwargs)
+        return True
+    except Exception as exc:
+        if expected_lease_run_id is not None and _is_conditional_check_failed(exc):
+            return False
+        raise
 
 
 def _put_run_record(dynamo: Any, table_name: str, run: dict[str, Any]) -> None:
@@ -376,6 +492,7 @@ def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     table_name = os.environ["PROJECTS_TABLE_NAME"]
     corpus_bucket = os.environ["CORPUS_BUCKET_NAME"]
     llm_secret_arn = os.environ.get("NANUS_LLM_SECRET_ARN", "")
+    max_receive_count = max(1, int(os.environ.get("SQS_MAX_RECEIVE_COUNT", str(DEFAULT_SQS_MAX_RECEIVE_COUNT))))
 
     dynamo = boto3.client("dynamodb")
     s3 = boto3.client("s3")
@@ -384,10 +501,26 @@ def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     failures: list[dict[str, str]] = []
     for sqs_record in event.get("Records", []):
         msg_id = str(sqs_record.get("messageId", ""))
+        attrs = sqs_record.get("attributes") or {}
+        try:
+            receive_count = max(1, int(attrs.get("ApproximateReceiveCount", "1")))
+        except (TypeError, ValueError):
+            receive_count = 1
         try:
             msg = json.loads(sqs_record["body"])
-            _process_record(msg, dynamo, s3, secrets, table_name, corpus_bucket, llm_secret_arn)
+            _process_record(
+                msg,
+                dynamo,
+                s3,
+                secrets,
+                table_name,
+                corpus_bucket,
+                llm_secret_arn,
+                receive_count=receive_count,
+                max_receive_count=max_receive_count,
+            )
         except Exception:
+            logger.exception("Unhandled error processing SQS record messageId=%s", msg_id)
             if msg_id:
                 failures.append({"itemIdentifier": msg_id})
     return {"batchItemFailures": failures}

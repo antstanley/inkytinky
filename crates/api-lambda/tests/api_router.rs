@@ -579,3 +579,62 @@ async fn projects_directory_matrix_detail_and_submission_endpoints_work() {
         Some(submit_body.project.slug.as_str())
     );
 }
+
+#[tokio::test]
+async fn x_forwarded_for_spoofing_cannot_bypass_per_client_submission_rate_limit() {
+    let (priv_pem, _) = test_rsa_pems();
+    let now = Timestamp::parse("2026-12-10T12:00:00Z").unwrap();
+    let corpus = Arc::new(InMemoryCorpusStore::new());
+    let storage = Arc::new(InMemoryIndexStorage::new());
+    let keys = Arc::new(StaticKeyProvider::new(
+        "KAPIKEY",
+        priv_pem,
+        TEST_ORIGIN_SECRET,
+    ));
+    let clock = Arc::new(FixedClock::new(now));
+    let presign = PresignService::new(
+        corpus,
+        Arc::clone(&keys),
+        Arc::clone(&clock),
+        "portal.cloudfront.net",
+        SIGNED_URL_TTL_SECONDS_DEFAULT,
+    )
+    .expect("presign service");
+    let status = StatusService::new(storage, Arc::clone(&clock));
+    let projects = ProjectService::new(
+        Arc::new(InMemoryProjectStore::new()),
+        Arc::new(InMemoryProjectQueue::new()),
+        Arc::clone(&clock),
+        Arc::new(TaxonomyCatalog::builtin().unwrap()),
+        ProjectRateLimits {
+            global_hourly_max: 60,
+            client_daily_max: 1,
+        },
+    )
+    .expect("project service");
+    let router = ApiRouter::new(presign, status, projects, keys, clock, "0.1.0");
+
+    // First request from viewer 198.51.100.42 behind CloudFront edge 130.176.0.1 with spoofed prefix.
+    let req1 = http::Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/projects")
+        .header("X-Origin-Verify", TEST_ORIGIN_SECRET)
+        .header("x-forwarded-for", "1.1.1.1, 198.51.100.42, 130.176.0.1")
+        .body(Body::Text(
+            json!({ "repo_url": "https://github.com/org/first-repo" }).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(router.handle(&req1, "rl-1").await.status().as_u16(), 202);
+
+    // Second request changes the spoofed leading IP, but CloudFront's viewer IP is unchanged -> 429!
+    let req2 = http::Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/projects")
+        .header("X-Origin-Verify", TEST_ORIGIN_SECRET)
+        .header("x-forwarded-for", "9.9.9.9, 198.51.100.42, 130.176.0.2")
+        .body(Body::Text(
+            json!({ "repo_url": "https://github.com/org/second-repo" }).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(router.handle(&req2, "rl-2").await.status().as_u16(), 429);
+}

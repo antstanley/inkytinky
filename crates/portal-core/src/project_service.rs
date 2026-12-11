@@ -368,9 +368,12 @@ fn matches_query(record: &ProjectRecord, query: &ProjectListQuery, q_lower: Opti
 fn compute_architecture_counts(records: &[ProjectRecord]) -> Vec<ArchitectureCount> {
     let mut counts: BTreeMap<ProjectArchitecture, u32> = BTreeMap::new();
     for rec in records {
+        let mut seen_for_project: BTreeSet<ProjectArchitecture> = BTreeSet::new();
         for &arch in &rec.architectures {
-            let entry = counts.entry(arch).or_insert(0);
-            *entry = entry.saturating_add(1);
+            if seen_for_project.insert(arch) {
+                let entry = counts.entry(arch).or_insert(0);
+                *entry = entry.saturating_add(1);
+            }
         }
     }
     let mut out: Vec<ArchitectureCount> = ProjectArchitecture::ALL

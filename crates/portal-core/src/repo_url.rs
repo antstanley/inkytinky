@@ -217,9 +217,16 @@ fn derive_project_slug(
     let candidate = if collapsed.len() <= PROJECT_SLUG_BYTES_MAX {
         collapsed
     } else {
-        let digest =
-            blake3::hash(format!("{}/{owner_path}/{repo_name}", forge.as_str()).as_bytes())
-                .to_hex();
+        let digest = blake3::hash(
+            format!(
+                "{}/{}/{}",
+                forge.as_str(),
+                owner_path,
+                repo_name.to_ascii_lowercase()
+            )
+            .as_bytes(),
+        )
+        .to_hex();
         let hash_suffix = &digest.as_str()[..SLUG_HASH_HEX_LEN];
         let prefix_cap = PROJECT_SLUG_BYTES_MAX
             .saturating_sub(SLUG_HASH_HEX_LEN)
@@ -313,6 +320,23 @@ mod tests {
             "https://tangled.org/@alice.bsky.social/inky-metal"
         );
         assert_eq!(tg_sh.slug, tg_org.slug);
+    }
+
+    #[test]
+    fn long_slugs_are_case_insensitive_for_repo_dedup() {
+        let long_owner = "a".repeat(60);
+        let long_repo_upper = format!("Inkling-{}", "B".repeat(70));
+        let long_repo_lower = long_repo_upper.to_ascii_lowercase();
+        let upper = parse_repo_url(&format!(
+            "https://github.com/{long_owner}/{long_repo_upper}"
+        ))
+        .unwrap();
+        let lower = parse_repo_url(&format!(
+            "https://github.com/{long_owner}/{long_repo_lower}"
+        ))
+        .unwrap();
+        assert_eq!(upper.slug, lower.slug);
+        assert!(upper.slug.as_str().len() <= PROJECT_SLUG_BYTES_MAX);
     }
 
     #[test]

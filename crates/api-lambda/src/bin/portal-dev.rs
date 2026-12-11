@@ -138,6 +138,7 @@ fn run_build_scope(repo_root: &Path, out_path: &Path) -> Result<(), CoreError> {
         IncludePrefix::parse("notes/article/")?,
         IncludePrefix::parse("notes/github/")?,
         IncludePrefix::parse("notes/papers/")?,
+        IncludePrefix::parse("notes/projects/")?,
         IncludePrefix::parse("notes/quantization/")?,
     ];
     let selected = collect_scope_candidates(repo_root, &include_prefixes)?;

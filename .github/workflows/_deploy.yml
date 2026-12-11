@@ -97,6 +97,12 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
+      - name: Set up QEMU for arm64 Lambda container build
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
       - name: Deploy AWS CDK PortalStack
         env:
           AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
@@ -112,6 +118,7 @@ jobs:
           INDEXER_LAMBDA_CODE_DIR: ../target/lambda/indexer-lambda
           PROJECT_VERIFIER_LAMBDA_CODE_DIR: ../target/lambda/project-verifier-lambda
           PROJECT_WATCHER_LAMBDA_CODE_DIR: ../target/lambda/project-watcher-lambda
+          PROJECT_ASSESSOR_IMAGE_DIR: ..
           NANUS_LLM_SECRET_ARN: ${{ secrets.NANUS_LLM_SECRET_ARN }}
           NANUS_PROVIDER: ${{ vars.NANUS_PROVIDER }}
           NANUS_MODEL: ${{ vars.NANUS_MODEL }}

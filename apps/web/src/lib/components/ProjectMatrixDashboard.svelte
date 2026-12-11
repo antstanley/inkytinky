@@ -171,6 +171,12 @@
     </div>
   {/if}
 
+  {#if errorMessage !== null && matrix !== null}
+    <div class="state-box error" role="alert">
+      Unable to refresh project matrix: {errorMessage}
+    </div>
+  {/if}
+
   {#if loading && matrix === null}
     <div class="state-box" role="status" aria-live="polite">
       Loading Inkling 2 Mini ecosystem matrix…
@@ -229,41 +235,49 @@
           </tr>
         </thead>
         <tbody>
-          {#each visibleDimensions as dim (dim.id)}
+          {#if visibleDimensions.length === 0}
             <tr>
-              <th scope="row" class="dim-row-header">
-                <span class="kind-tag kind-{dim.kind}">{KIND_LABELS[dim.kind]}</span>
-                {#if dim.corpus_path !== undefined}
-                  <a
-                    class="dim-corpus-link"
-                    href="/doc/{encodeCorpusRoutePath(dim.corpus_path)}"
-                    title="Open corpus note {dim.corpus_path}"
-                  >
-                    {dim.label}
-                  </a>
-                {:else}
-                  <span class="dim-label">{dim.label}</span>
-                {/if}
-              </th>
-              {#each matrix.projects as project (project.slug)}
-                {@const present = cellLookup.has(`${project.slug}|${dim.id}`)}
-                <td class="matrix-cell" class:present>
-                  {#if present}
+              <td class="matrix-empty-row" colspan={matrix.projects.length + 1}>
+                No dimensions recorded in this category for the selected projects.
+              </td>
+            </tr>
+          {:else}
+            {#each visibleDimensions as dim (dim.id)}
+              <tr>
+                <th scope="row" class="dim-row-header">
+                  <span class="kind-tag kind-{dim.kind}">{KIND_LABELS[dim.kind]}</span>
+                  {#if dim.corpus_path !== undefined}
                     <a
-                      class="cell-mark"
-                      href="/projects/{encodeURIComponent(project.slug)}"
-                      aria-label="{project.display_name} uses {dim.label}"
-                      title="{project.display_name}: {dim.label}"
+                      class="dim-corpus-link"
+                      href="/doc/{encodeCorpusRoutePath(dim.corpus_path)}"
+                      title="Open corpus note {dim.corpus_path}"
                     >
-                      ●
+                      {dim.label}
                     </a>
                   {:else}
-                    <span class="cell-empty" aria-label="Not listed">·</span>
+                    <span class="dim-label">{dim.label}</span>
                   {/if}
-                </td>
-              {/each}
-            </tr>
-          {/each}
+                </th>
+                {#each matrix.projects as project (project.slug)}
+                  {@const present = cellLookup.has(`${project.slug}|${dim.id}`)}
+                  <td class="matrix-cell" class:present>
+                    {#if present}
+                      <a
+                        class="cell-mark"
+                        href="/projects/{encodeURIComponent(project.slug)}"
+                        aria-label="{project.display_name} uses {dim.label}"
+                        title="{project.display_name}: {dim.label}"
+                      >
+                        ●
+                      </a>
+                    {:else}
+                      <span class="cell-empty" aria-label="Not listed">·</span>
+                    {/if}
+                  </td>
+                {/each}
+              </tr>
+            {/each}
+          {/if}
         </tbody>
       </table>
     </div>
@@ -588,6 +602,14 @@
   .cell-empty {
     color: var(--border-strong);
     font-family: var(--font-mono);
+  }
+
+  .matrix-empty-row {
+    padding: 14px 16px;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    color: var(--ink-muted);
+    background-color: var(--surface-canvas);
   }
 
   .state-box {

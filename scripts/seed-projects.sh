@@ -83,32 +83,28 @@ for entry in manifest["projects"]:
         "payload_json": {"S": json.dumps(record, separators=(",", ":"))},
     }
     lock_item = {
-        "pk": {"S": f"REPO#{canonical_url}"},
+        "pk": {"S": f"REPO#{canonical_url.lower()}"},
         "sk": {"S": "UNIQUE"},
         "slug": {"S": slug},
         "created_at": {"S": now},
     }
 
-    subprocess.run(
-        [
-            "aws", "dynamodb", "put-item",
-            "--table-name", table_name,
-            "--item", json.dumps(project_item),
-            "--condition-expression", "attribute_not_exists(pk)",
-        ],
-        check=False,
-        capture_output=True,
-    )
-    subprocess.run(
-        [
-            "aws", "dynamodb", "put-item",
-            "--table-name", table_name,
-            "--item", json.dumps(lock_item),
-            "--condition-expression", "attribute_not_exists(pk)",
-        ],
-        check=False,
-        capture_output=True,
-    )
+    for label, item in (("project", project_item), ("repo-lock", lock_item)):
+        res = subprocess.run(
+            [
+                "aws", "dynamodb", "put-item",
+                "--table-name", table_name,
+                "--item", json.dumps(item),
+                "--condition-expression", "attribute_not_exists(pk)",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0 and "ConditionalCheckFailedException" not in res.stderr:
+            raise RuntimeError(
+                f"Failed seeding {label} item for {slug}: {res.stderr.strip()}"
+            )
     print(f"Seeded {slug} ({canonical_url})")
 
     if verify_queue_url:

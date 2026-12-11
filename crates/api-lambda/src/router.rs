@@ -282,7 +282,7 @@ where
         if method != Method::GET {
             return method_not_allowed(method, request_id);
         }
-        let decoded = match decode_query_component(raw_slug) {
+        let decoded = match decode_path_segment(raw_slug) {
             Ok(val) => val,
             Err(err) => {
                 return core_error_response(&err, request_id, method, "/api/v1/projects/{slug}");
@@ -437,16 +437,57 @@ fn parse_arch_list(raw: &str) -> Result<Vec<ProjectArchitecture>, CoreError> {
 }
 
 fn extract_hashed_client_id(req: &Request) -> String {
-    let raw_ip = req
+    let viewer_ip = extract_cloudfront_viewer_ip(req)
+        .or_else(|| extract_xff_viewer_ip(req))
+        .unwrap_or("unknown-client");
+    let digest = blake3::hash(viewer_ip.as_bytes()).to_hex();
+    let short = digest.as_str()[..16].to_owned();
+    assert_eq!(short.len(), 16);
+    short
+}
+
+fn extract_cloudfront_viewer_ip(req: &Request) -> Option<&str> {
+    let raw = req
+        .headers()
+        .get("cloudfront-viewer-address")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    // CloudFront formats IPv4 as `1.2.3.4:12345` and IPv6 as `[2001:db8::1]:12345` or `2001:db8::1:12345`.
+    if let Some(bracketed) = raw.strip_prefix('[')
+        && let Some((host, _)) = bracketed.split_once(']')
+        && !host.is_empty()
+    {
+        return Some(host);
+    }
+    if let Some((host, port)) = raw.rsplit_once(':')
+        && !host.is_empty()
+        && !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Some(host);
+    }
+    Some(raw)
+}
+
+fn extract_xff_viewer_ip(req: &Request) -> Option<&str> {
+    // Behind CloudFront -> API Gateway HTTP API v2, CloudFront appends the true viewer IP and API
+    // Gateway appends CloudFront's edge IP. Taking the second-to-last entry resists client-spoofed
+    // leading X-Forwarded-For values while still honoring single-entry local/test headers.
+    let raw = req
         .headers()
         .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
+        .and_then(|v| v.to_str().ok())?;
+    let hops: Vec<&str> = raw
+        .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("unknown-client");
-    let digest = blake3::hash(raw_ip.as_bytes()).to_hex();
-    digest.as_str()[..16].to_owned()
+        .collect();
+    match hops.len() {
+        0 => None,
+        1 => Some(hops[0]),
+        len => Some(hops[len.saturating_sub(2)]),
+    }
 }
 
 fn parse_presign_query(query: Option<&str>) -> Result<PresignRequest, CoreError> {
@@ -500,6 +541,15 @@ fn parse_presign_query(query: Option<&str>) -> Result<PresignRequest, CoreError>
     };
     assert_ne!(path.as_str(), "");
     Ok(PresignRequest { path, version_hint })
+}
+
+fn decode_path_segment(raw: &str) -> Result<String, CoreError> {
+    percent_decode_str(raw)
+        .decode_utf8()
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|_| CoreError::InvalidRequest {
+            message: "path segment contains invalid UTF-8 percent-encoding".to_owned(),
+        })
 }
 
 fn decode_query_component(raw: &str) -> Result<String, CoreError> {

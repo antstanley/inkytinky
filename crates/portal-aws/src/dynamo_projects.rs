@@ -27,6 +27,7 @@ const GSI1_PROJECTS_PK: &str = "PROJECTS";
 const METADATA_SK: &str = "METADATA";
 const UNIQUE_SK: &str = "UNIQUE";
 const RATELIMIT_SK: &str = "SUBMISSIONS";
+const MAX_QUERY_PAGES: usize = 16;
 
 /// Driven `DynamoDB` adapter implementing [`ProjectStore`].
 pub struct DynamoProjectStore {
@@ -73,6 +74,55 @@ impl DynamoProjectStore {
         };
         Ok(Some(ProjectSlug::parse(raw_slug.clone())?))
     }
+
+    async fn query_projects_paginated(
+        &self,
+        index_name: &str,
+        pk_attr: &str,
+        pk_value: &str,
+        scan_forward: bool,
+        limit: usize,
+    ) -> Result<Vec<ProjectRecord>, CoreError> {
+        assert_ne!(index_name, "");
+        assert_ne!(pk_attr, "");
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut results: Vec<ProjectRecord> = Vec::new();
+        let mut exclusive_start_key: Option<HashMap<String, AttributeValue>> = None;
+        let mut pages: usize = 0;
+
+        while results.len() < limit && pages < MAX_QUERY_PAGES {
+            let remaining = limit.saturating_sub(results.len());
+            let page_limit = i32::try_from(remaining).unwrap_or(500);
+            let mut req = self
+                .client
+                .query()
+                .table_name(&self.table_name)
+                .index_name(index_name)
+                .key_condition_expression(format!("{pk_attr} = :pk"))
+                .expression_attribute_values(":pk", AttributeValue::S(pk_value.to_owned()))
+                .scan_index_forward(scan_forward)
+                .limit(page_limit);
+            if let Some(start_key) = exclusive_start_key.take() {
+                req = req.set_exclusive_start_key(Some(start_key));
+            }
+            let resp = req.send().await.map_err(|err| CoreError::Upstream {
+                message: format!("DynamoDB Query {index_name} failed: {err}"),
+            })?;
+            results.extend(decode_project_list(resp.items())?);
+            pages = pages.saturating_add(1);
+            match resp.last_evaluated_key() {
+                Some(next_key) if !next_key.is_empty() => {
+                    exclusive_start_key = Some(next_key.clone());
+                }
+                _ => break,
+            }
+        }
+        results.truncate(limit);
+        assert!(results.len() <= limit);
+        Ok(results)
+    }
 }
 
 #[async_trait]
@@ -96,22 +146,8 @@ impl ProjectStore for DynamoProjectStore {
     }
 
     async fn list_projects(&self, limit: usize) -> Result<Vec<ProjectRecord>, CoreError> {
-        let limit_i32 = i32::try_from(limit).unwrap_or(500);
-        let resp = self
-            .client
-            .query()
-            .table_name(&self.table_name)
-            .index_name(GSI1_NAME)
-            .key_condition_expression("gsi1_pk = :pk")
-            .expression_attribute_values(":pk", AttributeValue::S(GSI1_PROJECTS_PK.to_owned()))
-            .scan_index_forward(false)
-            .limit(limit_i32)
-            .send()
+        self.query_projects_paginated(GSI1_NAME, "gsi1_pk", GSI1_PROJECTS_PK, false, limit)
             .await
-            .map_err(|err| CoreError::Upstream {
-                message: format!("DynamoDB Query GSI1 projects failed: {err}"),
-            })?;
-        decode_project_list(resp.items())
     }
 
     async fn list_projects_by_status(
@@ -119,22 +155,9 @@ impl ProjectStore for DynamoProjectStore {
         status: ProjectStatus,
         limit: usize,
     ) -> Result<Vec<ProjectRecord>, CoreError> {
-        let limit_i32 = i32::try_from(limit).unwrap_or(500);
-        let resp = self
-            .client
-            .query()
-            .table_name(&self.table_name)
-            .index_name(GSI2_NAME)
-            .key_condition_expression("gsi2_pk = :pk")
-            .expression_attribute_values(":pk", AttributeValue::S(status_gsi2_pk(status)))
-            .scan_index_forward(true)
-            .limit(limit_i32)
-            .send()
+        let pk = status_gsi2_pk(status);
+        self.query_projects_paginated(GSI2_NAME, "gsi2_pk", &pk, true, limit)
             .await
-            .map_err(|err| CoreError::Upstream {
-                message: format!("DynamoDB Query GSI2 status failed: {err}"),
-            })?;
-        decode_project_list(resp.items())
     }
 
     async fn create_project_if_absent(
@@ -185,14 +208,28 @@ impl ProjectStore for DynamoProjectStore {
         match result {
             Ok(_) => Ok(CreateProjectOutcome::Created(Box::new(record.clone()))),
             Err(sdk_err) => {
-                if let Some(service_err) = sdk_err.as_service_error()
-                    && service_err.is_transaction_canceled_exception()
+                if let Some(
+                    aws_sdk_dynamodb::operation::transact_write_items::TransactWriteItemsError::TransactionCanceledException(
+                        canceled,
+                    ),
+                ) = sdk_err.as_service_error()
                 {
-                    let existing = self
-                        .lookup_repo_lock(record.canonical_repo_url.as_str())
-                        .await?
-                        .unwrap_or_else(|| record.slug.clone());
-                    return Ok(CreateProjectOutcome::AlreadyExists(existing));
+                    let has_cond_fail = canceled
+                        .cancellation_reasons()
+                        .iter()
+                        .any(|r| r.code() == Some("ConditionalCheckFailed"));
+                    if has_cond_fail {
+                        let existing = self
+                            .lookup_repo_lock(record.canonical_repo_url.as_str())
+                            .await?
+                            .unwrap_or_else(|| record.slug.clone());
+                        return Ok(CreateProjectOutcome::AlreadyExists(existing));
+                    }
+                    return Err(CoreError::Conflict {
+                        message: format!(
+                            "DynamoDB TransactWriteItems canceled without ConditionalCheckFailed: {sdk_err}"
+                        ),
+                    });
                 }
                 Err(CoreError::Upstream {
                     message: format!(
@@ -454,7 +491,7 @@ fn project_pk(slug: &ProjectSlug) -> String {
 }
 
 fn repo_pk(canonical_repo_url: &str) -> String {
-    format!("REPO#{canonical_repo_url}")
+    format!("REPO#{}", canonical_repo_url.to_ascii_lowercase())
 }
 
 fn assessment_pk(slug: &ProjectSlug) -> String {

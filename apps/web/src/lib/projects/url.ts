@@ -61,6 +61,30 @@ export type RepoUrlValidation =
   | { readonly ok: false; readonly reason: string };
 
 const GITLAB_SEGMENTS_MAX = 5;
+const REPO_SEGMENT_BYTES_MAX = 100;
+const SEGMENT_REGEX = /^[A-Za-z0-9._-]+$/;
+const TANGLED_OWNER_REGEX = /^@?[A-Za-z0-9._:-]+$/;
+
+function hasControlOrSpace(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isValidRepoSegment(seg: string, allowTangledPrefix: boolean): boolean {
+  if (seg.length === 0 || seg.length > REPO_SEGMENT_BYTES_MAX || seg === '.' || seg === '..') {
+    return false;
+  }
+  if (allowTangledPrefix) {
+    const body = seg.startsWith('@') ? seg.slice(1) : seg;
+    return body.length > 0 && TANGLED_OWNER_REGEX.test(seg) && !body.startsWith('@');
+  }
+  return SEGMENT_REGEX.test(seg);
+}
 
 /** Parses and validates a submitted HTTPS GitHub, GitLab, Bitbucket, or Tangled repository URL. */
 export function parseClientRepoUrl(raw: string): RepoUrlValidation {
@@ -68,14 +92,17 @@ export function parseClientRepoUrl(raw: string): RepoUrlValidation {
   if (trimmed.length === 0) {
     return { ok: false, reason: 'Enter an HTTPS repository URL.' };
   }
-  if (trimmed.length > PROJECT_URL_BYTES_MAX) {
-    return { ok: false, reason: `URL exceeds ${PROJECT_URL_BYTES_MAX} characters.` };
+  if (new TextEncoder().encode(trimmed).byteLength > PROJECT_URL_BYTES_MAX) {
+    return { ok: false, reason: `URL exceeds ${PROJECT_URL_BYTES_MAX} bytes.` };
+  }
+  if (hasControlOrSpace(trimmed)) {
+    return { ok: false, reason: 'Remove spaces or control characters from the URL.' };
   }
   if (!trimmed.startsWith('https://')) {
     return { ok: false, reason: 'Repository URL must start with https://' };
   }
-  if (/[?#\\\s]/.test(trimmed)) {
-    return { ok: false, reason: 'Remove query strings, fragments, or spaces from the URL.' };
+  if (/[?#\\]/.test(trimmed)) {
+    return { ok: false, reason: 'Remove query strings, fragments, or backslashes from the URL.' };
   }
   const rest = trimmed.slice('https://'.length);
   const slashIdx = rest.indexOf('/');
@@ -111,10 +138,18 @@ export function parseClientRepoUrl(raw: string): RepoUrlValidation {
 
   const lastRaw = segments.at(-1) ?? '';
   const repoName = lastRaw.endsWith('.git') ? lastRaw.slice(0, -4) : lastRaw;
-  if (repoName.length === 0) {
-    return { ok: false, reason: 'Repository name cannot be empty.' };
+  if (!isValidRepoSegment(repoName, false)) {
+    return { ok: false, reason: 'Repository name contains unsupported or invalid characters.' };
   }
-  const ownerParts = segments.slice(0, -1).map((s) => s.toLowerCase());
+  const ownerSegments = segments.slice(0, -1);
+  for (let i = 0; i < ownerSegments.length; i += 1) {
+    const seg = ownerSegments[i] ?? '';
+    const allowTangled = resolvedForge.forge === 'tangled' && i === 0;
+    if (!isValidRepoSegment(seg, allowTangled)) {
+      return { ok: false, reason: 'Repository owner path contains unsupported characters.' };
+    }
+  }
+  const ownerParts = ownerSegments.map((s) => s.toLowerCase());
   const firstOwner = ownerParts[0] ?? '';
   const ownerPath =
     resolvedForge.forge === 'tangled'

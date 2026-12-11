@@ -165,6 +165,7 @@ export class ProjectsConstruct extends Construct {
       NANUS_MODEL: config.nanusModel,
       NANUS_CONTEXT_MODE: config.nanusContextMode,
       NANUS_STREAM_USAGE: config.nanusStreamUsage,
+      SQS_MAX_RECEIVE_COUNT: String(PROJECT_ASSESS_MAX_RECEIVE_COUNT),
       ...(config.nanusBaseUrl !== undefined ? { NANUS_BASE_URL: config.nanusBaseUrl } : {}),
     };
     this.assessorLambda = createAssessorFunction(this, config, assessorEnv);
@@ -220,6 +221,21 @@ function createAssessorFunction(
       code: DockerImageCode.fromImageAsset(config.projectAssessorImageDir, {
         file: 'services/project-assessor/Dockerfile',
         platform: Platform.LINUX_ARM64,
+        exclude: [
+          '.git',
+          '.jj',
+          '.dev-local',
+          'target',
+          'node_modules',
+          'notes',
+          'apps',
+          'crates',
+          'infra',
+          'scripts',
+          '.specs',
+          '**/__pycache__',
+          '**/*.pyc',
+        ],
       }),
       environment,
     });
@@ -276,6 +292,18 @@ function grantAssessorLeastPrivilege(
       effect: Effect.ALLOW,
       actions: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem'],
       resources: [projectsTable.tableArn],
+    }),
+  );
+  assessorLambda.addToRolePolicy(
+    new PolicyStatement({
+      effect: Effect.ALLOW,
+      actions: ['s3:ListBucket'],
+      resources: [corpusDataBucket.bucketArn],
+      conditions: {
+        StringLikeIfExists: {
+          's3:prefix': ['corpus/*', 'index/*', 'index-state/*'],
+        },
+      },
     }),
   );
   assessorLambda.addToRolePolicy(

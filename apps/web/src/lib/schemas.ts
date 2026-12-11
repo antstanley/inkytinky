@@ -30,6 +30,12 @@ const AbsoluteUrlSchema = v.pipe(
   v.check((s) => !containsControlChar(s), 'URL must not contain ASCII control characters'),
 );
 
+const HttpsUrlSchema = v.pipe(
+  v.string(),
+  v.regex(/^https:\/\/\S+$/),
+  v.check((s) => !containsControlChar(s), 'HTTPS URL must not contain ASCII control characters'),
+);
+
 /** Returns `true` if `raw` contains percent-encoded '.', '/', '\\', or NUL smuggling sequences. */
 function containsEncodedTraversal(raw: string): boolean {
   return /%(2e|2f|5c|00)/i.test(raw);
@@ -274,8 +280,8 @@ const ProjectRecordSchema = v.strictObject({
   display_name: NonEmptyStringSchema,
   summary: v.optional(NonEmptyStringSchema),
   forge: ProjectForgeSchema,
-  canonical_repo_url: AbsoluteUrlSchema,
-  clone_url: AbsoluteUrlSchema,
+  canonical_repo_url: HttpsUrlSchema,
+  clone_url: HttpsUrlSchema,
   default_branch: v.optional(NonEmptyStringSchema),
   last_assessed_commit: v.optional(GitCommitShaSchema),
   latest_seen_commit: v.optional(GitCommitShaSchema),
@@ -305,7 +311,7 @@ const ProjectSummarySchema = v.strictObject({
   display_name: NonEmptyStringSchema,
   summary: v.optional(NonEmptyStringSchema),
   forge: ProjectForgeSchema,
-  canonical_repo_url: AbsoluteUrlSchema,
+  canonical_repo_url: HttpsUrlSchema,
   corpus_path: v.optional(CorpusPathSchema),
   status: ProjectStatusSchema,
   architectures: v.array(ProjectArchitectureSchema),

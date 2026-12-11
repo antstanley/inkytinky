@@ -43,6 +43,9 @@ describe('parseClientRepoUrl', () => {
       'https://github.com/antstanley/inky-lambda?tab=readme',
       'https://github.com/antstanley/inky-lambda/tree/main',
       'https://github.com/antstanley/../secret',
+      'https://github.com/antstanley/..git',
+      'https://github.com/antstanley/bad!name',
+      'https://tangled.org/@@double/repo',
     ]) {
       expect(parseClientRepoUrl(bad).ok).toBe(false);
     }
@@ -116,5 +119,35 @@ describe('Projects API client validation', () => {
       expect(dupRes.error.code).toBe('conflict');
       expect(dupRes.error.details?.['slug']).toBe('github-antstanley-inky-lambda');
     }
+
+    // Reject non-HTTPS canonical_repo_url (e.g. javascript:// or http://) at Valibot boundary.
+    const unsafeFetch: typeof globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          projects: [
+            {
+              slug: 'github-antstanley-inky-lambda',
+              display_name: 'inky-lambda',
+              forge: 'github',
+              canonical_repo_url: 'javascript://alert(1)',
+              status: 'ready',
+              architectures: ['cuda'],
+              techniques: [],
+              features: [],
+              methods: [],
+              research_refs: [],
+              updated_at: '2026-12-10T10:00:00Z',
+            },
+          ],
+          architectures: [{ architecture: 'cuda', count: 1 }],
+          dimensions: [],
+          cells: [],
+          selected_architectures: [],
+          generated_at: '2026-12-10T10:00:00Z',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    const unsafeRes = await getProjectMatrix([], { fetch: unsafeFetch });
+    expect(unsafeRes.ok).toBe(false);
   });
 });

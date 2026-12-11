@@ -332,6 +332,7 @@ describe('PortalStack CDK topology and security boundaries', () => {
         Variables: Match.objectLike({
           NANUS_PROVIDER: 'anthropic',
           NANUS_MODEL: 'claude-sonnet-4-20250514',
+          SQS_MAX_RECEIVE_COUNT: '3',
         }),
       },
     });
@@ -365,6 +366,8 @@ describe('PortalStack CDK topology and security boundaries', () => {
     const assessorJson = JSON.stringify(assessorEntry?.[1]);
     expect(assessorJson).toContain('/corpus/notes/projects/*');
     expect(assessorJson).toContain('secretsmanager:GetSecretValue');
+    expect(assessorJson).toContain('"s3:ListBucket"');
+    expect(assessorJson).toContain('"StringLikeIfExists"');
 
     const watcherJson = JSON.stringify(watcherEntry?.[1]);
     expect(watcherJson).not.toContain('ProjectAssessQueue');
@@ -450,6 +453,21 @@ describe('parsePortalStackConfig validation bounds', () => {
         hostedZoneName: 'example.dev',
       }),
     ).toThrow();
+
+    // Custom nanus provider must specify an http(s) base URL.
+    expect(() =>
+      parsePortalStackConfig({
+        ...validInput,
+        nanusProvider: 'inkling-2-mini',
+      }),
+    ).toThrow();
+    expect(
+      parsePortalStackConfig({
+        ...validInput,
+        nanusProvider: 'inkling-2-mini',
+        nanusBaseUrl: 'https://inference.internal.example/v1',
+      }).nanusProvider,
+    ).toBe('inkling-2-mini');
   });
 });
 

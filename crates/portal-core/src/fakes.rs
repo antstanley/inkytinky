@@ -514,7 +514,7 @@ impl InMemoryProjectStore {
     pub fn insert_direct(&self, record: ProjectRecord) {
         if let Ok(mut guard) = self.state.write() {
             guard.repo_locks.insert(
-                record.canonical_repo_url.as_str().to_owned(),
+                record.canonical_repo_url.as_str().to_ascii_lowercase(),
                 record.slug.clone(),
             );
             guard.projects.insert(record.slug.clone(), record);
@@ -575,7 +575,7 @@ impl ProjectStore for InMemoryProjectStore {
         let mut guard = self.state.write().map_err(|_| CoreError::Internal {
             message: "project store lock poisoned".to_owned(),
         })?;
-        let url_key = record.canonical_repo_url.as_str().to_owned();
+        let url_key = record.canonical_repo_url.as_str().to_ascii_lowercase();
         if let Some(existing) = guard.repo_locks.get(&url_key) {
             return Ok(CreateProjectOutcome::AlreadyExists(existing.clone()));
         }

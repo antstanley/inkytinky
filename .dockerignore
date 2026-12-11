@@ -1,0 +1,13 @@
+# Restrict Docker build context for services/project-assessor/Dockerfile strictly to
+# the assessor Python service and its bundled taxonomy/template config assets.
+*
+!services/
+services/*
+!services/project-assessor/
+services/project-assessor/**/__pycache__/
+services/project-assessor/**/*.pyc
+services/project-assessor/tests/
+!config/
+config/*
+!config/project-taxonomy.json
+!config/project-page-template.md

@@ -16,7 +16,14 @@
   } from '#lib/schemas.ts';
 
   const FORGES: readonly ProjectForge[] = ['github', 'gitlab', 'bitbucket', 'tangled'];
-  const STATUSES: readonly ProjectStatus[] = ['ready', 'assessing', 'verifying', 'queued', 'failed'];
+  const STATUSES: readonly ProjectStatus[] = [
+    'ready',
+    'assessing',
+    'verifying',
+    'queued',
+    'rejected',
+    'failed',
+  ];
 
   let response = $state<ProjectListResponse | null>(null);
   let loading = $state(true);
