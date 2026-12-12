@@ -9,9 +9,15 @@
   import { GRAPH_DEPTH_MAX, GRAPH_DEPTH_MIN, SEARCH_DEBOUNCE_MS } from '#lib/limits.ts';
   import { searchClient } from '#lib/search/client.svelte.ts';
 
+  interface ParentRef {
+    readonly path: string;
+    readonly title: string;
+  }
+
   interface Props {
     rootPath: string;
     graph: DependencyGraph | null;
+    parentArticle?: ParentRef | null;
     depth: number;
     direction: GraphDirection;
     loading: boolean;
@@ -25,6 +31,7 @@
   let {
     rootPath,
     graph,
+    parentArticle = null,
     depth,
     direction,
     loading,
@@ -35,8 +42,8 @@
     onDirectionChange,
   }: Props = $props();
 
-  const SVG_WIDTH = 640;
-  const SVG_HEIGHT = 520;
+  const SVG_WIDTH = 600;
+  const SVG_HEIGHT = 580;
   const DEPTH_CHOICES = [1, 2, 3, 4] as const;
   const ZOOM_MIN = 0.55;
   const ZOOM_MAX = 2.8;
@@ -118,6 +125,87 @@
     graph !== null ? layoutDependencyGraph(graph, SVG_WIDTH, SVG_HEIGHT) : null,
   );
 
+  function shortParentLabel(title: string, path: string): string {
+    const base = title.trim().length > 0 ? title.trim() : (path.split('/').pop() ?? path);
+    return base.length <= 20 ? base : `${base.slice(0, 19).trimEnd()}…`;
+  }
+
+  function deriveCollectionLabel(path: string): LayoutNode['collection'] {
+    if (path.startsWith('notes/article/')) return 'article';
+    if (path.startsWith('notes/papers/')) return 'papers';
+    if (path.startsWith('notes/quantization/')) return 'quantization';
+    if (path.startsWith('notes/github/')) return 'github';
+    if (path.startsWith('notes/expanded/')) return 'expanded';
+    if (path.startsWith('notes/web/')) return 'web';
+    return 'root';
+  }
+
+  // Active parent to navigate back to: prefers the explicit navigation parent,
+  // falling back to the document's direct 1-hop upstream parent from the citation graph.
+  let resolvedParent = $derived.by((): { readonly path: string; readonly title: string } | null => {
+    if (parentArticle !== null && parentArticle.path !== rootPath) {
+      return parentArticle;
+    }
+    if (graph === null || graph.rootParents.length === 0) {
+      return null;
+    }
+    const inGraph = new Set(graph.nodes.map((n) => n.path));
+    const external = graph.rootParents.find((p) => !inGraph.has(p.path));
+    const pick = external ?? graph.rootParents[0];
+    return pick !== undefined && pick.path !== rootPath
+      ? { path: pick.path, title: pick.title }
+      : null;
+  });
+
+  // When the parent isn't already plotted on a ring in `layout.nodes`, draw it as a
+  // dedicated parent node in the open top-left corner connected to the center root.
+  let floatingParent = $derived.by(
+    (): { readonly node: LayoutNode; readonly edgePathD: string } | null => {
+      if (resolvedParent === null || layout === null) {
+        return null;
+      }
+      if (layout.nodes.some((n) => n.path === resolvedParent.path)) {
+        return null;
+      }
+      const rootNode = layout.nodes.find((n) => n.depth === 0);
+      if (rootNode === undefined) {
+        return null;
+      }
+      const px = 92;
+      const py = 66;
+      const radius = 9.5;
+      const dx = px - rootNode.x;
+      const dy = py - rootNode.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const ux = dx / dist;
+      const uy = dy / dist;
+      const sx = rootNode.x + ux * (rootNode.radius + 2);
+      const sy = rootNode.y + uy * (rootNode.radius + 2);
+      const ex = px - ux * (radius + 8);
+      const ey = py - uy * (radius + 8);
+      const bow = 20;
+      const mx = (sx + ex) / 2 - uy * bow;
+      const my = (sy + ey) / 2 + ux * bow;
+      return {
+        node: {
+          path: resolvedParent.path,
+          entityId: `parent:${resolvedParent.path}`,
+          title: resolvedParent.title,
+          collection: deriveCollectionLabel(resolvedParent.path),
+          depth: -1,
+          inDegree: 0,
+          outDegree: 0,
+          x: px,
+          y: py,
+          angle: Math.atan2(dy, dx),
+          radius,
+          shortLabel: shortParentLabel(resolvedParent.title, resolvedParent.path),
+        },
+        edgePathD: `M ${sx.toFixed(2)} ${sy.toFixed(2)} Q ${mx.toFixed(2)} ${my.toFixed(2)} ${ex.toFixed(2)} ${ey.toFixed(2)}`,
+      };
+    },
+  );
+
   let activeNeighborSet = $derived.by(() => {
     if (hoveredPath === null || layout === null) {
       return null;
@@ -130,6 +218,13 @@
         set.add(edge.sourcePath);
       }
     }
+    if (floatingParent !== null) {
+      if (hoveredPath === floatingParent.node.path) {
+        set.add(rootPath);
+      } else if (hoveredPath === rootPath) {
+        set.add(floatingParent.node.path);
+      }
+    }
     return set;
   });
 
@@ -138,6 +233,9 @@
       return null;
     }
     if (hoveredPath !== null) {
+      if (floatingParent !== null && hoveredPath === floatingParent.node.path) {
+        return floatingParent.node;
+      }
       return layout.nodes.find((n) => n.path === hoveredPath) ?? null;
     }
     return layout.nodes.find((n) => n.depth === 0) ?? null;
@@ -172,6 +270,9 @@
   );
 
   function depthColor(d: number): string {
+    if (d < 0) {
+      return 'var(--accent-gold)';
+    }
     if (d === 0) {
       return 'var(--accent-bright)';
     }
@@ -188,7 +289,7 @@
   }
 
   function shouldShowLabel(node: LayoutNode): boolean {
-    if (node.depth === 0 || hoveredPath === node.path) {
+    if (node.depth === 0 || hoveredPath === node.path || resolvedParent?.path === node.path) {
       return true;
     }
     if (activeNeighborSet !== null && activeNeighborSet.has(node.path)) {
@@ -537,6 +638,18 @@
           {/each}
 
           <g class="edges-layer">
+            {#if floatingParent !== null}
+              {@const parentActive = isEdgeHighlighted(rootPath, floatingParent.node.path)}
+              {@const parentDimmed = isEdgeDimmed(rootPath, floatingParent.node.path)}
+              <path
+                d={floatingParent.edgePathD}
+                fill="none"
+                class="graph-edge is-parent-edge"
+                class:is-active={parentActive}
+                class:is-dimmed={parentDimmed}
+                marker-end={parentActive ? 'url(#graph-arrow-active)' : 'url(#graph-arrow)'}
+              />
+            {/if}
             {#each layout.edges as edge (edge.id)}
               {@const active = isEdgeHighlighted(edge.sourcePath, edge.targetPath)}
               {@const dimmed = isEdgeDimmed(edge.sourcePath, edge.targetPath)}
@@ -553,18 +666,78 @@
           </g>
 
           <g class="nodes-layer">
+            {#if floatingParent !== null}
+              {@const pNode = floatingParent.node}
+              {@const pHovered = hoveredPath === pNode.path}
+              {@const pDimmed = isNodeDimmed(pNode.path)}
+              <g
+                class="graph-node is-parent"
+                class:is-hovered={pHovered}
+                class:is-dimmed={pDimmed}
+                role="button"
+                tabindex="0"
+                aria-label="Parent: {pNode.title} — go back to parent article"
+                onmouseenter={() => {
+                  hoveredPath = pNode.path;
+                }}
+                onmouseleave={() => {
+                  if (hoveredPath === pNode.path) {
+                    hoveredPath = null;
+                  }
+                }}
+                onfocus={() => {
+                  hoveredPath = pNode.path;
+                }}
+                onblur={() => {
+                  if (hoveredPath === pNode.path) {
+                    hoveredPath = null;
+                  }
+                }}
+                onclick={() => handleNodeSelect(pNode.path)}
+                onkeydown={(e) => handleNodeKeydown(e, pNode.path)}
+              >
+                <circle
+                  cx={pNode.x}
+                  cy={pNode.y}
+                  r={pNode.radius + 5}
+                  fill="none"
+                  stroke={pHovered ? 'var(--focus-ring)' : 'var(--accent-gold)'}
+                  stroke-width={pHovered ? 1.5 : 1.25}
+                  stroke-dasharray="3 2"
+                  opacity={pHovered ? 0.95 : 0.72}
+                />
+                <circle
+                  cx={pNode.x}
+                  cy={pNode.y}
+                  r={pNode.radius}
+                  fill="var(--accent-gold)"
+                  stroke="var(--surface-canvas)"
+                  stroke-width="2"
+                />
+                <text
+                  x={pNode.x}
+                  y={pNode.y + pNode.radius + 14}
+                  text-anchor="middle"
+                  class="node-label is-parent-label"
+                >
+                  ↑ {pNode.shortLabel}
+                </text>
+              </g>
+            {/if}
             {#each layout.nodes as node (node.path)}
               {@const isRoot = node.depth === 0}
+              {@const isParent = resolvedParent?.path === node.path}
               {@const isHovered = hoveredPath === node.path}
               {@const dimmed = isNodeDimmed(node.path)}
               <g
                 class="graph-node"
                 class:is-root={isRoot}
+                class:is-parent={isParent}
                 class:is-hovered={isHovered}
                 class:is-dimmed={dimmed}
                 role="button"
                 tabindex="0"
-                aria-label="{node.title} ({node.depth === 0 ? 'active article' : `depth ${node.depth}`}) — open article"
+                aria-label="{node.title} ({isRoot ? 'active article' : isParent ? 'parent article' : `depth ${node.depth}`}) — {isParent ? 'go back to parent article' : 'open article'}"
                 onmouseenter={() => {
                   hoveredPath = node.path;
                 }}
@@ -584,14 +757,19 @@
                 onclick={() => handleNodeSelect(node.path)}
                 onkeydown={(e) => handleNodeKeydown(e, node.path)}
               >
-                {#if isRoot || isHovered}
+                {#if isRoot || isParent || isHovered}
                   <circle
                     cx={node.x}
                     cy={node.y}
                     r={node.radius + 5}
                     fill="none"
-                    stroke={isRoot ? 'var(--accent-bright)' : 'var(--focus-ring)'}
+                    stroke={isRoot
+                      ? 'var(--accent-bright)'
+                      : isParent
+                        ? 'var(--accent-gold)'
+                        : 'var(--focus-ring)'}
                     stroke-width={isRoot ? 1.5 : 1.25}
+                    stroke-dasharray={isParent && !isRoot ? '3 2' : undefined}
                     opacity={isRoot ? 0.65 : 0.85}
                   />
                 {/if}
@@ -599,7 +777,7 @@
                   cx={node.x}
                   cy={node.y}
                   r={node.radius}
-                  fill={depthColor(node.depth)}
+                  fill={isParent ? 'var(--accent-gold)' : depthColor(node.depth)}
                   stroke="var(--surface-canvas)"
                   stroke-width="2"
                 />
@@ -610,8 +788,9 @@
                     text-anchor="middle"
                     class="node-label"
                     class:is-root-label={isRoot}
+                    class:is-parent-label={isParent}
                   >
-                    {node.shortLabel}
+                    {isParent ? `↑ ${node.shortLabel}` : node.shortLabel}
                   </text>
                 {/if}
               </g>
@@ -663,16 +842,30 @@
     <div class="inspector-card" aria-live="polite">
       <div class="inspector-meta">
         <span class="depth-chip" style="border-color: {depthColor(inspectedNode.depth)}">
-          {inspectedNode.depth === 0 ? 'active' : `depth ${inspectedNode.depth}`}
+          {inspectedNode.depth < 0
+            ? 'parent'
+            : inspectedNode.depth === 0
+              ? 'active'
+              : `depth ${inspectedNode.depth}`}
         </span>
         <span class="collection-chip">{inspectedNode.collection}</span>
-        <span class="degree-chip">
-          ← {inspectedNode.inDegree} · → {inspectedNode.outDegree}
-        </span>
+        {#if inspectedNode.depth >= 0}
+          <span class="degree-chip">
+            ← {inspectedNode.inDegree} · → {inspectedNode.outDegree}
+          </span>
+        {/if}
       </div>
       <p class="inspector-title">{inspectedNode.title}</p>
       <p class="inspector-path">{inspectedNode.path}</p>
-      {#if inspectedNode.depth > 0}
+      {#if inspectedNode.depth < 0}
+        <button
+          type="button"
+          class="open-node-btn"
+          onclick={() => handleNodeSelect(inspectedNode.path)}
+        >
+          ← Back to parent article
+        </button>
+      {:else if inspectedNode.depth > 0}
         <button
           type="button"
           class="open-node-btn"
@@ -685,6 +878,9 @@
   {/if}
 
   <div class="legend-strip" aria-label="Depth ring legend">
+    {#if resolvedParent !== null}
+      <span class="legend-item"><span class="dot" style="background: var(--accent-gold)"></span>parent</span>
+    {/if}
     <span class="legend-item"><span class="dot" style="background: var(--accent-bright)"></span>root</span>
     <span class="legend-item"><span class="dot" style="background: var(--accent-primary)"></span>d1</span>
     <span class="legend-item"><span class="dot" style="background: var(--accent-parchment)"></span>d2</span>
@@ -754,10 +950,16 @@
     top: calc(var(--header-height) + 16px);
     max-height: calc(100vh - var(--header-height) - 32px);
     overflow-y: auto;
+    scrollbar-gutter: stable;
     display: flex;
     flex-direction: column;
     gap: 14px;
+    padding-bottom: 16px;
     min-width: 0;
+  }
+
+  .graph-sidebar > * {
+    flex-shrink: 0;
   }
 
   .sidebar-header {
@@ -932,6 +1134,9 @@
 
   .canvas-shell {
     position: relative;
+    width: 100%;
+    height: 400px;
+    flex-shrink: 0;
     background-color: var(--surface-canvas);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
@@ -979,9 +1184,7 @@
   .graph-svg {
     display: block;
     width: 100%;
-    height: auto;
-    aspect-ratio: 640 / 520;
-    min-height: 300px;
+    height: 100%;
     cursor: grab;
     touch-action: none;
     user-select: none;
@@ -1007,6 +1210,12 @@
 
   .graph-edge.is-link {
     stroke-dasharray: 4 3;
+  }
+
+  .graph-edge.is-parent-edge {
+    stroke: var(--accent-gold);
+    stroke-dasharray: 5 4;
+    opacity: 0.72;
   }
 
   .graph-edge.is-active {
@@ -1054,8 +1263,14 @@
     fill: var(--accent-bright);
   }
 
+  .node-label.is-parent-label {
+    font-weight: 600;
+    fill: var(--accent-gold);
+  }
+
   .canvas-state {
-    min-height: 260px;
+    width: 100%;
+    height: 100%;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1071,8 +1286,14 @@
   }
 
   .empty-hint {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 4;
     padding: 10px 12px;
-    background-color: var(--surface-panel);
+    background-color: rgba(13, 19, 29, 0.92);
+    backdrop-filter: blur(4px);
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -1100,19 +1321,22 @@
   }
 
   .truncation-note {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 4;
     margin: 0;
     padding: 7px 10px;
-    background-color: var(--surface-panel);
+    background-color: rgba(13, 19, 29, 0.92);
+    backdrop-filter: blur(4px);
     font-family: var(--font-mono);
     font-size: 0.72rem;
     color: var(--status-warning);
   }
 
   .inspector-card {
-    background-color: var(--surface-panel);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    padding: 10px 12px;
+    padding: 2px 0;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -1200,18 +1424,17 @@
   }
 
   .node-directory {
-    background-color: var(--surface-panel);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    overflow: hidden;
+    display: flex;
+    flex-direction: column;
   }
 
   .directory-toggle {
     width: 100%;
     min-height: 36px;
-    padding: 7px 12px;
+    padding: 6px 2px;
     background: transparent;
     border: 0;
+    border-radius: var(--radius-sm);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1225,13 +1448,11 @@
   }
 
   .directory-toggle:hover {
-    background-color: var(--surface-hover);
+    color: var(--accent-bright);
   }
 
   .directory-body {
-    max-height: 260px;
-    overflow-y: auto;
-    padding: 6px 10px 10px;
+    padding: 6px 0 10px;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -1267,7 +1488,7 @@
     width: 100%;
     text-align: left;
     padding: 6px 8px;
-    background-color: var(--surface-banner);
+    background-color: transparent;
     border: 1px solid transparent;
     border-radius: var(--radius-sm);
     display: flex;
@@ -1279,7 +1500,7 @@
 
   .node-list-btn:hover,
   .node-list-btn.is-highlighted {
-    background-color: var(--surface-hover);
+    background-color: var(--surface-panel);
     border-color: var(--border-strong);
   }
 
@@ -1301,6 +1522,10 @@
     .graph-sidebar {
       position: static;
       max-height: none;
+    }
+
+    .canvas-shell {
+      height: 360px;
     }
   }
 </style>

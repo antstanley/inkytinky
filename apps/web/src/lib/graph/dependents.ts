@@ -49,6 +49,15 @@ interface DependencyGraphEdge {
   readonly count: number;
 }
 
+/** Direct upstream parent document of `rootPath` (for navigating back up the citation chain). */
+interface GraphParentNode {
+  readonly path: string;
+  readonly entityId: string;
+  readonly title: string;
+  readonly collection: CorpusCollection;
+  readonly kind: string;
+}
+
 /** Resolved bounded dependency graph centered on `rootPath`. */
 export interface DependencyGraph {
   readonly rootPath: string;
@@ -57,6 +66,7 @@ export interface DependencyGraph {
   readonly maxObservedDepth: number;
   readonly nodes: readonly DependencyGraphNode[];
   readonly edges: readonly DependencyGraphEdge[];
+  readonly rootParents: readonly GraphParentNode[];
   readonly rootIncomingCount: number;
   readonly rootOutgoingCount: number;
   readonly truncated: boolean;
@@ -267,6 +277,7 @@ export async function buildDependencyGraph(
   let truncated = false;
   let rootIncomingCount = 0;
   let rootOutgoingCount = 0;
+  const rootParents: GraphParentNode[] = [];
 
   async function resolveDocumentConcept(
     targetPath: string,
@@ -353,6 +364,34 @@ export async function buildDependencyGraph(
     if (currentPath === rootPath) {
       rootIncomingCount = new Set(resolvedIncoming.map((e) => e.peerPath)).size;
       rootOutgoingCount = new Set(resolvedOutgoing.map((e) => e.peerPath)).size;
+
+      // Resolve direct 1-hop upstream parent(s) opposite the active traversal direction.
+      const parentSourceEdges = direction === 'references' ? resolvedIncoming : resolvedOutgoing;
+      const seenParents = new Set<string>();
+      const sortedParents = [...parentSourceEdges].sort((a, b) =>
+        (a.peerPath ?? '').localeCompare(b.peerPath ?? ''),
+      );
+      for (const edge of sortedParents) {
+        if (edge.peerPath === null || seenParents.has(edge.peerPath) || rootParents.length >= 4) {
+          continue;
+        }
+        seenParents.add(edge.peerPath);
+        const concept = await resolveDocumentConcept(
+          edge.peerPath,
+          relRes.value.nodes,
+          edge.peerTitle,
+          edge.peerEntityId,
+        );
+        if (concept !== null) {
+          rootParents.push({
+            path: edge.peerPath,
+            entityId: concept.entityId,
+            title: concept.title,
+            collection: deriveCollectionTag(edge.peerPath),
+            kind: edge.kind,
+          });
+        }
+      }
     }
 
     const candidates: Array<{
@@ -495,6 +534,7 @@ export async function buildDependencyGraph(
     maxObservedDepth,
     nodes,
     edges,
+    rootParents,
     rootIncomingCount,
     rootOutgoingCount,
     truncated,
