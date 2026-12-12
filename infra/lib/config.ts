@@ -139,7 +139,7 @@ const PortalStackConfigSchema = v.strictObject({
   nanusProvider: v.optional(NonEmptyStringSchema, 'anthropic'),
   nanusModel: v.optional(NonEmptyStringSchema, 'claude-sonnet-4-20250514'),
   nanusBaseUrl: v.optional(NonEmptyStringSchema),
-  nanusContextMode: v.optional(v.picklist(['managed', 'legacy']), 'managed'),
+  nanusContextMode: v.optional(v.picklist(['managed', 'legacy'])),
   nanusStreamUsage: v.optional(v.picklist(['true', 'false']), 'true'),
   enableGpuInference: v.optional(v.boolean(), false),
   sharedInferenceLambdaArn: v.optional(
@@ -194,10 +194,11 @@ type RawPortalStackConfig = v.InferOutput<typeof PortalStackConfigSchema>;
 /** Validated deployment configuration for [`PortalStack`] with resolved GPU sizing defaults. */
 export type PortalStackConfig = Omit<
   RawPortalStackConfig,
-  'inferenceMemoryMib' | 'inferenceMemoryGibPerVcpu'
+  'inferenceMemoryMib' | 'inferenceMemoryGibPerVcpu' | 'nanusContextMode'
 > & {
   readonly inferenceMemoryMib: number;
   readonly inferenceMemoryGibPerVcpu: number;
+  readonly nanusContextMode: 'managed' | 'legacy';
 };
 
 function resolveAndValidateGpuConfig(cfg: RawPortalStackConfig): {
@@ -322,6 +323,9 @@ export function parsePortalStackConfig(raw: unknown): PortalStackConfig {
 
   const { inferenceMemoryMib, inferenceMemoryGibPerVcpu } = resolveAndValidateGpuConfig(cfg);
   const normalizedProvider = validateNanusProviderConfig(cfg);
+  const nanusContextMode =
+    cfg.nanusContextMode ??
+    (NANUS_BUILTIN_PROVIDERS.has(normalizedProvider) ? 'managed' : 'legacy');
 
   // AWS::CloudFront::PublicKey rejects EncodedKey values lacking a trailing LF newline.
   const normalizedPem = `${cfg.signingPublicKeyPem.replaceAll('\r\n', '\n').trim()}\n`;
@@ -330,6 +334,7 @@ export function parsePortalStackConfig(raw: unknown): PortalStackConfig {
     inferenceMemoryMib,
     inferenceMemoryGibPerVcpu,
     nanusProvider: normalizedProvider,
+    nanusContextMode,
     signingPublicKeyPem: normalizedPem,
   };
 }

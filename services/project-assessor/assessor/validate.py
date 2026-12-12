@@ -154,7 +154,8 @@ def load_nanus_config(env: dict[str, str] | None = None) -> NanusRuntimeConfig:
     if timeout_seconds < 30 or timeout_seconds > 840:
         raise ValueError(f"NANUS_TIMEOUT_SECONDS {timeout_seconds} outside 30..=840")
 
-    context_mode = (source.get("NANUS_CONTEXT_MODE", "managed").strip() or "managed").lower()
+    default_context_mode = "legacy" if provider not in NANUS_BUILTIN_PROVIDERS else "managed"
+    context_mode = (source.get("NANUS_CONTEXT_MODE", "").strip() or default_context_mode).lower()
     if context_mode not in NANUS_ALLOWED_CONTEXT_MODES:
         raise ValueError(
             f"NANUS_CONTEXT_MODE {context_mode!r} must be one of {sorted(NANUS_ALLOWED_CONTEXT_MODES)}"
