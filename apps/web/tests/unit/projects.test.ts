@@ -204,30 +204,51 @@ describe('Projects API client validation', () => {
       expect(okRes.value.recent_runs[0]?.inference_telemetry?.avg_decode_tok_s_x100).toBe(8440);
     }
 
-    // Reject fractional floats or unknown fields on inference_telemetry.
-    const badFetch: typeof globalThis.fetch = async () =>
-      new Response(
-        JSON.stringify({
-          project: baseProject,
-          recent_runs: [
-            {
-              run_id: 'run-gpu-2',
-              slug: 'github-antstanley-inky-lambda',
-              trigger: 'submission',
-              status: 'ready',
-              started_at: '2026-12-12T09:00:00Z',
-              inference_telemetry: {
-                cartridge_mode: 'pool',
-                routed_chunks: [],
-                total_turns: 1,
-                avg_decode_tok_s_x100: 84.4,
+    // Reject fractional floats, total_turns < 1, > 8 routed_chunks, or unknown fields on inference_telemetry.
+    const invalidTelemetries = [
+      {
+        cartridge_mode: 'pool',
+        routed_chunks: [],
+        total_turns: 1,
+        avg_decode_tok_s_x100: 84.4,
+      },
+      {
+        cartridge_mode: 'pool',
+        routed_chunks: [],
+        total_turns: 0,
+      },
+      {
+        cartridge_mode: 'pool',
+        routed_chunks: ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'c9'],
+        total_turns: 1,
+      },
+      {
+        cartridge_mode: 'pool',
+        routed_chunks: [],
+        total_turns: 1,
+        unexpected_field: true,
+      },
+    ];
+    for (const badTelemetry of invalidTelemetries) {
+      const badFetch: typeof globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({
+            project: baseProject,
+            recent_runs: [
+              {
+                run_id: 'run-gpu-bad',
+                slug: 'github-antstanley-inky-lambda',
+                trigger: 'submission',
+                status: 'ready',
+                started_at: '2026-12-12T09:00:00Z',
+                inference_telemetry: badTelemetry,
               },
-            },
-          ],
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
-    const badRes = await getProject('github-antstanley-inky-lambda', { fetch: badFetch });
-    expect(badRes.ok).toBe(false);
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      const badRes = await getProject('github-antstanley-inky-lambda', { fetch: badFetch });
+      expect(badRes.ok).toBe(false);
+    }
   });
 });

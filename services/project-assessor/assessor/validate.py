@@ -149,7 +149,8 @@ def load_nanus_config(env: dict[str, str] | None = None) -> NanusRuntimeConfig:
 
     binary = source.get("NANUS_BIN", "nanus").strip() or "nanus"
     default_timeout = NANUS_DEFAULT_GPU_TIMEOUT_SECONDS if inference_lambda_arn is not None else 720
-    timeout_seconds = int(source.get("NANUS_TIMEOUT_SECONDS", str(default_timeout)))
+    raw_timeout = source.get("NANUS_TIMEOUT_SECONDS", "").strip()
+    timeout_seconds = int(raw_timeout) if raw_timeout else default_timeout
     if timeout_seconds < 30 or timeout_seconds > 840:
         raise ValueError(f"NANUS_TIMEOUT_SECONDS {timeout_seconds} outside 30..=840")
 
@@ -183,8 +184,13 @@ def load_nanus_config(env: dict[str, str] | None = None) -> NanusRuntimeConfig:
             raise ValueError(
                 f"Custom openai-chat-completions provider {provider!r} requires an http:// or https:// NANUS_BASE_URL"
             )
-    elif base_url is not None and not (base_url.startswith("http://") or base_url.startswith("https://")):
-        raise ValueError("NANUS_BASE_URL must start with http:// or https://")
+    else:
+        if inference_lambda_arn is not None:
+            raise ValueError(
+                f"NANUS_INFERENCE_LAMBDA_ARN requires a custom OpenAI-compatible provider (e.g. 'inkling-2-mini'), not built-in {provider!r}"
+            )
+        if base_url is not None and not (base_url.startswith("http://") or base_url.startswith("https://")):
+            raise ValueError("NANUS_BASE_URL must start with http:// or https://")
 
     return NanusRuntimeConfig(
         provider=provider,

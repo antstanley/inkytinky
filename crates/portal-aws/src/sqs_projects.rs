@@ -18,6 +18,21 @@ use portal_types::{ProjectAssessMessage, ProjectVerifyMessage};
 /// reserved-concurrency throttling).
 const PROJECT_ASSESS_MESSAGE_GROUP_ID: &str = "project-assess";
 
+/// Computes the FIFO `MessageGroupId` and bounded `MessageDeduplicationId` for a Stage-2 job.
+fn build_assess_fifo_keys(msg: &ProjectAssessMessage) -> (&'static str, String) {
+    let group_id = PROJECT_ASSESS_MESSAGE_GROUP_ID;
+    let dedup_id = format!("{}-{}", msg.slug.as_str(), msg.commit_sha.as_str());
+    assert!(dedup_id.is_ascii());
+    let dedup_clamped = if dedup_id.len() <= 128 {
+        dedup_id
+    } else {
+        dedup_id[..128].to_owned()
+    };
+    assert_ne!(group_id, "");
+    assert!(dedup_clamped.len() <= 128);
+    (group_id, dedup_clamped)
+}
+
 /// Driven SQS adapter for the two-stage project verification and assessment pipeline.
 pub struct SqsProjectQueue {
     client: SqsClient,
@@ -91,15 +106,7 @@ impl ProjectQueue for SqsProjectQueue {
         // SQS delivers strictly 1 in-flight Stage-2 assessment at a time against the single GPU
         // inference environment, while MessageDeduplicationId coalesces duplicate (slug, commit_sha)
         // dispatches alongside the DynamoDB lease.
-        let group_id = PROJECT_ASSESS_MESSAGE_GROUP_ID;
-        let dedup_id = format!("{}-{}", msg.slug.as_str(), msg.commit_sha.as_str());
-        let dedup_clamped = if dedup_id.len() <= 128 {
-            dedup_id
-        } else {
-            dedup_id[..128].to_owned()
-        };
-        assert_ne!(group_id, "");
-        assert!(dedup_clamped.len() <= 128);
+        let (group_id, dedup_clamped) = build_assess_fifo_keys(msg);
 
         self.client
             .send_message()
@@ -113,5 +120,34 @@ impl ProjectQueue for SqsProjectQueue {
                 message: format!("SQS FIFO SendMessage assess failed: {err}"),
             })?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use portal_types::{
+        AbsoluteUrl, AssessmentTrigger, GitCommitSha, ProjectForge, ProjectSlug, Timestamp,
+    };
+
+    use super::*;
+
+    #[test]
+    fn assess_fifo_keys_use_constant_group_id_and_clamp_dedup_id_at_128_bytes() {
+        let long_slug = ProjectSlug::parse("a".repeat(120)).unwrap();
+        let commit_sha = GitCommitSha::parse("f".repeat(40)).unwrap();
+        let msg = ProjectAssessMessage {
+            run_id: "run-fifo-1".to_owned(),
+            slug: long_slug,
+            canonical_repo_url: AbsoluteUrl::parse("https://github.com/org/repo").unwrap(),
+            clone_url: AbsoluteUrl::parse("https://github.com/org/repo.git").unwrap(),
+            forge: ProjectForge::Github,
+            default_branch: "main".to_owned(),
+            commit_sha,
+            trigger: AssessmentTrigger::Submission,
+            enqueued_at: Timestamp::parse("2026-12-12T09:00:00Z").unwrap(),
+        };
+        let (group_id, dedup_id) = build_assess_fifo_keys(&msg);
+        assert_eq!(group_id, "project-assess");
+        assert_eq!(dedup_id.len(), 128);
     }
 }

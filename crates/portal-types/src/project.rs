@@ -6,7 +6,10 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::{ErrorCode, TypeError};
-use crate::limits::{GIT_COMMIT_SHA_HEX_LEN, PROJECT_SLUG_BYTES_MAX, PROJECT_SLUG_BYTES_MIN};
+use crate::limits::{
+    GIT_COMMIT_SHA_HEX_LEN, INFERENCE_ROUTED_CHUNKS_MAX, PROJECT_SLUG_BYTES_MAX,
+    PROJECT_SLUG_BYTES_MIN,
+};
 use crate::path::{AbsoluteUrl, ContentHash, CorpusPath};
 use crate::timestamp::Timestamp;
 
@@ -562,6 +565,39 @@ pub struct AssessmentInferenceTelemetry {
     pub peak_active_vram_mib: Option<u32>,
 }
 
+impl AssessmentInferenceTelemetry {
+    /// Validates `AssessmentInferenceTelemetry` invariants matching `canonical-types.schema.json`
+    /// and Valibot `AssessmentInferenceTelemetrySchema`.
+    ///
+    /// # Errors
+    /// Returns [`TypeError::InvalidBounds`] when `total_turns == 0`, `routed_chunks` exceeds
+    /// [`INFERENCE_ROUTED_CHUNKS_MAX`], or any chunk identifier is empty/whitespace.
+    pub fn validate(&self) -> Result<(), TypeError> {
+        if self.total_turns < 1 {
+            return Err(TypeError::InvalidBounds {
+                reason: "inference_telemetry.total_turns must be >= 1",
+            });
+        }
+        if self.routed_chunks.len() > INFERENCE_ROUTED_CHUNKS_MAX {
+            return Err(TypeError::InvalidBounds {
+                reason: "inference_telemetry.routed_chunks exceeds INFERENCE_ROUTED_CHUNKS_MAX",
+            });
+        }
+        if self
+            .routed_chunks
+            .iter()
+            .any(|chunk| chunk.trim().is_empty())
+        {
+            return Err(TypeError::InvalidBounds {
+                reason: "inference_telemetry.routed_chunks must contain only non-empty strings",
+            });
+        }
+        assert!(self.total_turns >= 1);
+        assert!(self.routed_chunks.len() <= INFERENCE_ROUTED_CHUNKS_MAX);
+        Ok(())
+    }
+}
+
 /// Audit summary of one Stage-1 verification or Stage-2 `nanus` assessment execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -827,6 +863,32 @@ mod tests {
         assert!(json.contains("\"avg_decode_tok_s_x100\":8440"));
         let decoded: AssessmentRunSummary = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, with_telemetry);
+        assert!(
+            decoded
+                .inference_telemetry
+                .as_ref()
+                .unwrap()
+                .validate()
+                .is_ok()
+        );
+
+        // Telemetry boundary checks: total_turns == 0, routed_chunks > 8, and blank chunk IDs fail.
+        let mut bad_telemetry = with_telemetry.inference_telemetry.clone().unwrap();
+        bad_telemetry.total_turns = 0;
+        assert!(bad_telemetry.validate().is_err());
+
+        bad_telemetry.total_turns = 1;
+        bad_telemetry.routed_chunks = (0..INFERENCE_ROUTED_CHUNKS_MAX)
+            .map(|i| format!("chunk_{i:03}"))
+            .collect();
+        assert!(bad_telemetry.validate().is_ok());
+        bad_telemetry
+            .routed_chunks
+            .push("chunk_overflow".to_owned());
+        assert!(bad_telemetry.validate().is_err());
+
+        bad_telemetry.routed_chunks = vec!["   ".to_owned()];
+        assert!(bad_telemetry.validate().is_err());
 
         // Legacy DynamoDB items without inference_telemetry still deserialize cleanly.
         let legacy_json = serde_json::json!({

@@ -200,7 +200,8 @@ pub const PROJECT_ASSESS_MEMORY_MIB: u32 = 3_008;
 /// Ephemeral `/tmp` storage in MiB for shallow git clone and `nanus` workspace.
 pub const PROJECT_ASSESS_EPHEMERAL_STORAGE_MIB: u32 = 4_096;
 
-/// SQS FIFO ESM `maxConcurrency` cap bounding concurrent Stage-2 LLM microVMs (1:1 with single GPU env).
+/// Effective maximum concurrent Stage-2 LLM microVMs (1:1 with single GPU env), enforced via
+/// SQS FIFO single constant `MessageGroupId = "project-assess"` + `batchSize = 1` (ESM floor `2`).
 pub const PROJECT_ASSESS_MAX_CONCURRENCY: u32 = 1;
 
 /// Maximum routed cartridge chunk identifiers stored in `AssessmentInferenceTelemetry.routed_chunks`.

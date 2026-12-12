@@ -193,33 +193,10 @@ export type PortalStackConfig = Omit<
   readonly inferenceMemoryGibPerVcpu: number;
 };
 
-/** Parses and enforces all declared limits on stack configuration at synthesis time. */
-export function parsePortalStackConfig(raw: unknown): PortalStackConfig {
-  const parsed = v.safeParse(PortalStackConfigSchema, raw);
-  if (!parsed.success) {
-    const summary = parsed.issues.map((issue) => issue.message).join('; ');
-    throw new Error(`Invalid PortalStackConfig: ${summary}`);
-  }
-  const cfg = parsed.output;
-  if (!cfg.signingPublicKeyPem.includes('BEGIN PUBLIC KEY')) {
-    throw new Error('signingPublicKeyPem must be an SPKI PEM-encoded RSA public key');
-  }
-  const domainFields = [cfg.domainName, cfg.hostedZoneId, cfg.hostedZoneName];
-  const presentDomainFields = domainFields.filter((f) => f !== undefined).length;
-  if (presentDomainFields !== 0 && presentDomainFields !== 3) {
-    throw new Error('domainName, hostedZoneId, and hostedZoneName must all be provided together');
-  }
-  if (
-    cfg.domainName !== undefined &&
-    cfg.hostedZoneName !== undefined &&
-    cfg.domainName !== cfg.hostedZoneName &&
-    !cfg.domainName.endsWith(`.${cfg.hostedZoneName}`)
-  ) {
-    throw new Error(
-      `domainName (${cfg.domainName}) must equal or be a subdomain of hostedZoneName (${cfg.hostedZoneName})`,
-    );
-  }
-
+function resolveAndValidateGpuConfig(cfg: RawPortalStackConfig): {
+  readonly inferenceMemoryMib: number;
+  readonly inferenceMemoryGibPerVcpu: number;
+} {
   if (cfg.enableGpuInference && cfg.sharedInferenceLambdaArn !== undefined) {
     throw new Error('enableGpuInference and sharedInferenceLambdaArn are mutually exclusive');
   }
@@ -264,7 +241,10 @@ export function parsePortalStackConfig(raw: unknown): PortalStackConfig {
       `inferenceMemoryMib (${inferenceMemoryMib}) > 16384 requires inferenceMemoryGibPerVcpu >= 8.0 on 4-vCPU hosts`,
     );
   }
+  return { inferenceMemoryMib, inferenceMemoryGibPerVcpu };
+}
 
+function validateNanusProviderConfig(cfg: RawPortalStackConfig): string {
   const usesGpuInference = cfg.enableGpuInference || cfg.sharedInferenceLambdaArn !== undefined;
   const normalizedProvider = cfg.nanusProvider.trim().toLowerCase();
   if (!NANUS_BUILTIN_PROVIDERS.has(normalizedProvider)) {
@@ -288,13 +268,53 @@ export function parsePortalStackConfig(raw: unknown): PortalStackConfig {
         `Custom nanusProvider (${normalizedProvider}) requires an http:// or https:// nanusBaseUrl`,
       );
     }
-  } else if (
+    return normalizedProvider;
+  }
+
+  if (usesGpuInference) {
+    throw new Error(
+      `GPU IAM inference requires a custom OpenAI-compatible nanusProvider (e.g. 'inkling-2-mini'), not built-in '${normalizedProvider}'`,
+    );
+  }
+  if (
     cfg.nanusBaseUrl !== undefined &&
     !cfg.nanusBaseUrl.startsWith('http://') &&
     !cfg.nanusBaseUrl.startsWith('https://')
   ) {
     throw new Error('nanusBaseUrl must start with http:// or https://');
   }
+  return normalizedProvider;
+}
+
+/** Parses and enforces all declared limits on stack configuration at synthesis time. */
+export function parsePortalStackConfig(raw: unknown): PortalStackConfig {
+  const parsed = v.safeParse(PortalStackConfigSchema, raw);
+  if (!parsed.success) {
+    const summary = parsed.issues.map((issue) => issue.message).join('; ');
+    throw new Error(`Invalid PortalStackConfig: ${summary}`);
+  }
+  const cfg = parsed.output;
+  if (!cfg.signingPublicKeyPem.includes('BEGIN PUBLIC KEY')) {
+    throw new Error('signingPublicKeyPem must be an SPKI PEM-encoded RSA public key');
+  }
+  const domainFields = [cfg.domainName, cfg.hostedZoneId, cfg.hostedZoneName];
+  const presentDomainFields = domainFields.filter((f) => f !== undefined).length;
+  if (presentDomainFields !== 0 && presentDomainFields !== 3) {
+    throw new Error('domainName, hostedZoneId, and hostedZoneName must all be provided together');
+  }
+  if (
+    cfg.domainName !== undefined &&
+    cfg.hostedZoneName !== undefined &&
+    cfg.domainName !== cfg.hostedZoneName &&
+    !cfg.domainName.endsWith(`.${cfg.hostedZoneName}`)
+  ) {
+    throw new Error(
+      `domainName (${cfg.domainName}) must equal or be a subdomain of hostedZoneName (${cfg.hostedZoneName})`,
+    );
+  }
+
+  const { inferenceMemoryMib, inferenceMemoryGibPerVcpu } = resolveAndValidateGpuConfig(cfg);
+  const normalizedProvider = validateNanusProviderConfig(cfg);
 
   // AWS::CloudFront::PublicKey rejects EncodedKey values lacking a trailing LF newline.
   const normalizedPem = `${cfg.signingPublicKeyPem.replaceAll('\r\n', '\n').trim()}\n`;

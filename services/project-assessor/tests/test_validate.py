@@ -338,6 +338,26 @@ class AssessorValidationTests(unittest.TestCase):
                 }
             )
 
+        # Reject built-in provider (e.g. anthropic) combined with GPU OpenAI loopback proxy ARN.
+        with self.assertRaises(ValueError):
+            load_nanus_config(
+                {
+                    "NANUS_PROVIDER": "anthropic",
+                    "NANUS_INFERENCE_LAMBDA_ARN": gpu_arn,
+                }
+            )
+
+        # Empty NANUS_TIMEOUT_SECONDS falls back cleanly to GPU default (780s).
+        cfg_empty_timeout = load_nanus_config(
+            {
+                "NANUS_PROVIDER": "inkling-2-mini",
+                "NANUS_MODEL": "inkling-2-mini",
+                "NANUS_INFERENCE_LAMBDA_ARN": gpu_arn,
+                "NANUS_TIMEOUT_SECONDS": "   ",
+            }
+        )
+        self.assertEqual(cfg_empty_timeout.timeout_seconds, 780)
+
     def test_extract_routing_query_and_end_to_end_gpu_proxy_telemetry_commit(self) -> None:
         import http.client
         import importlib
@@ -353,11 +373,24 @@ class AssessorValidationTests(unittest.TestCase):
             sample_repo = tmp_path / "sample"
             sample_repo.mkdir()
             (sample_repo / "Cargo.toml").write_text("[package]\nname = 'inky-lambda'\n", encoding="utf-8")
-            (sample_repo / "README.md").write_text("# inky-lambda\n" + ("CUDA KV cartridge " * 200), encoding="utf-8")
+            (sample_repo / "README.md").write_text(
+                "# inky-lambda\x00\n" + ("CUDA KV cartridge " * 200),
+                encoding="utf-8",
+            )
             query = handler_mod.extract_routing_query(sample_repo, "github-antstanley-inky-lambda")
             self.assertIn("github-antstanley-inky-lambda", query)
             self.assertIn("Cargo.toml", query)
+            self.assertNotIn("\x00", query)
             self.assertLessEqual(len(query.encode("utf-8")), 2_048)
+
+            # Symlinked README.md must be ignored (paired defense alongside git core.symlinks=false).
+            symlink_repo = tmp_path / "symlink_repo"
+            symlink_repo.mkdir()
+            secret_file = tmp_path / "outside.txt"
+            secret_file.write_text("TOP_SECRET_OUTSIDE_REPO", encoding="utf-8")
+            (symlink_repo / "README.md").symlink_to(secret_file)
+            symlink_query = handler_mod.extract_routing_query(symlink_repo, "github-org-symlink")
+            self.assertNotIn("TOP_SECRET_OUTSIDE_REPO", symlink_query)
 
             put_calls: list[dict[str, Any]] = []
             s3_puts: list[dict[str, Any]] = []

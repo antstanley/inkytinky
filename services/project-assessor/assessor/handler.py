@@ -42,6 +42,7 @@ CORPUS_CATALOG_DOCS_MAX = 2_500
 CORPUS_LIST_PAGES_MAX = 50
 DEFAULT_SQS_MAX_RECEIVE_COUNT = 3
 ROUTING_QUERY_BYTES_MAX = 2_048
+ROUTING_QUERY_README_READ_BYTES_MAX = 4_096
 
 
 def _now_iso() -> str:
@@ -50,6 +51,8 @@ def _now_iso() -> str:
 
 def extract_routing_query(repo_dir: Path, slug: str, max_bytes: int = ROUTING_QUERY_BYTES_MAX) -> str:
     """Deterministically builds a bounded Turn-1 Router v2 query from repo slug, README, and top files."""
+    if max_bytes < 1:
+        raise ValueError(f"max_bytes must be >= 1, got {max_bytes}")
     parts: list[str] = [f"Project: {slug}"]
     if repo_dir.is_dir():
         top_entries = sorted(p.name for p in repo_dir.iterdir() if not p.name.startswith("."))[:32]
@@ -57,15 +60,18 @@ def extract_routing_query(repo_dir: Path, slug: str, max_bytes: int = ROUTING_QU
             parts.append("Files: " + ", ".join(top_entries))
         for readme_name in ("README.md", "README.MD", "readme.md", "README.rst", "README.txt", "README"):
             candidate = repo_dir / readme_name
-            if candidate.is_file():
-                try:
-                    raw = candidate.read_bytes()[:4096].decode("utf-8", errors="ignore")
-                except OSError:
-                    raw = ""
-                cleaned = " ".join(line.strip() for line in raw.splitlines() if line.strip())
-                if cleaned:
-                    parts.append(cleaned)
-                break
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            try:
+                with candidate.open("rb") as fh:
+                    raw = fh.read(ROUTING_QUERY_README_READ_BYTES_MAX).decode("utf-8", errors="ignore")
+            except OSError:
+                raw = ""
+            sanitized = "".join(" " if (ord(ch) < 0x20 or ord(ch) == 0x7F) else ch for ch in raw)
+            cleaned = " ".join(sanitized.split())
+            if cleaned:
+                parts.append(cleaned)
+            break
     combined = "\n".join(parts)
     encoded = combined.encode("utf-8")
     if len(encoded) <= max_bytes:

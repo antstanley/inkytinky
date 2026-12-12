@@ -768,6 +768,18 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
     digestTemplate.hasResourceProperties('AWS::Lambda::Function', {
       FunctionName: 'inky-lambda-gpu-prod',
       MemorySize: 16384,
+      Code: {
+        ImageUri: Match.objectLike({
+          'Fn::Join': [
+            '',
+            [
+              '977033859625.dkr.ecr.us-east-1.',
+              { Ref: 'AWS::URLSuffix' },
+              `/org/inky-lambda@sha256:${'a'.repeat(64)}`,
+            ],
+          ],
+        }),
+      },
       CapacityProviderConfig: {
         LambdaManagedInstancesCapacityProviderConfig: Match.objectLike({
           ExecutionEnvironmentMemoryGiBPerVCpu: 4,
@@ -782,6 +794,22 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
         }),
       },
     });
+
+    // Reject built-in providers (e.g. default anthropic) when GPU IAM inference is active.
+    expect(() =>
+      parsePortalStackConfig({
+        ...baseConfig,
+        enableGpuInference: true,
+        inferenceImageUri: TEST_ECR_IMAGE,
+        nanusProvider: 'anthropic',
+      }),
+    ).toThrow(/OpenAI-compatible/);
+    expect(() =>
+      parsePortalStackConfig({
+        ...baseConfig,
+        sharedInferenceLambdaArn: TEST_SHARED_GPU_ARN,
+      }),
+    ).toThrow(/OpenAI-compatible/);
 
     // Mutually exclusive enableGpuInference + sharedInferenceLambdaArn.
     expect(() =>

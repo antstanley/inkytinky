@@ -317,6 +317,148 @@ class LambdaProxyTests(unittest.TestCase):
             self.assertNotIn(b"assumed-role", body)
             self.assertNotIn(b"secret-leak", body)
 
+    def test_validation_rejection_preserves_turn_one_and_chunked_request_safety(self) -> None:
+        import socket
+
+        invocations: list[dict[str, Any]] = []
+
+        class RecordingLambdaClient:
+            def invoke_with_response_stream(self, **kwargs: Any) -> dict[str, Any]:
+                payload = json.loads(kwargs["Payload"].decode("utf-8"))
+                invocations.append(payload)
+                # Split telemetry JSON across multiple small PayloadChunks to test SSE boundary assembly.
+                full_sse = (
+                    b'data: {"id":"c1","object":"chat.completion.chunk","model":"inkling-2-mini",'
+                    b'"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
+                    b'data: {"id":"c1","object":"chat.completion.chunk","model":"inkling-2-mini","choices":[],'
+                    b'"pool":{"cartridge_mode":"pool","chunks":["core_curated","chunk_019"],"vram_hit":"paged",'
+                    b'"ttft_ms":180.5,"decode_tok_s":85.0,"active_vram_mib":455.0}}\n\n'
+                    b"data: [DONE]\n\n"
+                )
+                return {
+                    "EventStream": [
+                        {"PayloadChunk": {"Payload": full_sse[i : i + 17]}}
+                        for i in range(0, len(full_sse), 17)
+                    ]
+                    + [{"InvokeComplete": {}}]
+                }
+
+        fn_arn = "arn:aws:lambda:us-east-1:977033859625:function:inky-lambda-gpu-prod:$LATEST.PUBLISHED"
+        with LambdaOpenAiProxy(
+            RecordingLambdaClient(),
+            fn_arn,
+            session_id="run-chunked",
+            routing_query="routing query must survive prior 400",
+            max_body_bytes=512,
+        ) as proxy:
+            # First send a bad 400 request; it MUST NOT advance turn counter or consume Turn-1 routing_query.
+            status_bad, _, _ = _post_raw(proxy.port, "/v1/chat/completions", b'{"messages":[]}')
+            self.assertEqual(status_bad, 400)
+
+            # Negative hexadecimal chunk length MUST be rejected with 400 (never passed to rfile.read(-1)).
+            with socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as sock:
+                sock.sendall(
+                    b"POST /v1/chat/completions HTTP/1.1\r\n"
+                    b"Host: 127.0.0.1\r\n"
+                    b"Transfer-Encoding: chunked\r\n"
+                    b"\r\n"
+                    b"-1\r\n"
+                    b"0\r\n\r\n"
+                )
+                raw_resp = sock.recv(4096)
+            self.assertTrue(raw_resp.startswith(b"HTTP/1.1 400"))
+
+            # Valid chunked HTTP/1.1 request still receives turn=1 and routing_query.
+            chunk_body = json.dumps({"messages": [{"role": "user", "content": "chunked hello"}]}).encode("utf-8")
+            framed = f"{len(chunk_body):x}\r\n".encode("ascii") + chunk_body + b"\r\n0\r\n\r\n"
+            with socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as sock:
+                sock.sendall(
+                    b"POST /v1/chat/completions HTTP/1.1\r\n"
+                    b"Host: 127.0.0.1\r\n"
+                    b"Transfer-Encoding: chunked\r\n"
+                    b"\r\n" + framed
+                )
+                chunks_out = bytearray()
+                while True:
+                    part = sock.recv(4096)
+                    if not part:
+                        break
+                    chunks_out.extend(part)
+            self.assertTrue(chunks_out.startswith(b"HTTP/1.1 200"))
+            self.assertEqual(len(invocations), 1)
+            self.assertEqual(invocations[0]["turn"], 1)
+            self.assertEqual(invocations[0]["routing_query"], "routing query must survive prior 400")
+            self.assertEqual(proxy.pinned_chunks, ["core_curated", "chunk_019"])
+
+    def test_mid_line_stream_error_adds_sse_boundary_and_rejects_non_finite_telemetry(self) -> None:
+        from assessor.lambda_proxy import InferenceTelemetryCollector
+
+        collector = InferenceTelemetryCollector()
+        collector.record_pool_telemetry(
+            {
+                "cartridge_mode": "pool",
+                "chunks": ["core_curated"],
+                "ttft_ms": float("inf"),
+                "decode_tok_s": float("nan"),
+                "active_vram_mib": float("inf"),
+            }
+        )
+        summary = collector.to_summary_dict()
+        self.assertEqual(
+            summary,
+            {
+                "cartridge_mode": "pool",
+                "routed_chunks": ["core_curated"],
+                "total_turns": 1,
+            },
+        )
+
+        # Invalid projection fields and proxy init bounds are rejected cleanly.
+        for bad_req in (
+            {"messages": [{"role": "user", "content": "hi"}], "temperature": True},
+            {"messages": [{"role": "user", "content": "hi"}], "temperature": 2.5},
+            {"messages": [{"role": "user", "content": "hi"}], "top_p": 0.0},
+            {"messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "ultra"},
+            {"messages": [{"role": "user", "content": "hi"}], "tools": ["not-a-dict"]},
+            {"messages": [{"role": "user", "content": "hi"}], "model": "   "},
+        ):
+            with self.assertRaises(ValueError):
+                project_openai_request(bad_req, session_id="run-1", turn=1, streaming=True)
+
+        # Unstarted proxy close() must not deadlock.
+        proxy_unstarted = LambdaOpenAiProxy(
+            object(),
+            "arn:aws:lambda:us-east-1:977033859625:function:inky-lambda-gpu-prod:$LATEST.PUBLISHED",
+            session_id="run-unstarted",
+        )
+        proxy_unstarted.close()
+
+        # Partial upstream SSE line followed by InvokeComplete error gets separated by \n\n.
+        closed = {"stream_closed": False}
+
+        class PartialStream:
+            def __iter__(self) -> Any:
+                yield {"PayloadChunk": {"Payload": b'data: {"id":"partial"'}}
+                yield {"InvokeComplete": {"ErrorCode": "Runtime.Timeout"}}
+
+            def close(self) -> None:
+                closed["stream_closed"] = True
+
+        class PartialClient:
+            def invoke_with_response_stream(self, **_kwargs: Any) -> dict[str, Any]:
+                return {"EventStream": PartialStream()}
+
+        with LambdaOpenAiProxy(
+            PartialClient(),
+            "arn:aws:lambda:us-east-1:977033859625:function:inky-lambda-gpu-prod:$LATEST.PUBLISHED",
+            session_id="run-partial",
+        ) as proxy:
+            req = json.dumps({"messages": [{"role": "user", "content": "hi"}]}).encode("utf-8")
+            status, _, body = _post_raw(proxy.port, "/v1/chat/completions", req)
+            self.assertEqual(status, 200)
+            self.assertIn(b'\n\ndata: {"error":', body)
+            self.assertTrue(closed["stream_closed"])
+
 
 if __name__ == "__main__":
     unittest.main()
