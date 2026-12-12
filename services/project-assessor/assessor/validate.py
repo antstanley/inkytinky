@@ -18,7 +18,8 @@ NANUS_VERSION = "v0.1.0"
 NANUS_COMMIT = "81f2788105f51dd0d0231e567a2f23ae67e955ba"
 NANUS_BUILTIN_PROVIDERS = frozenset({"deepseek", "zai", "anthropic", "openai", "inception"})
 NANUS_ALLOWED_CONTEXT_MODES = frozenset({"managed", "legacy"})
-NANUS_DEFAULT_GPU_CONTEXT_BUDGET = 65_536
+NANUS_DEFAULT_GPU_CONTEXT_BUDGET = 32_768
+NANUS_DEFAULT_GPU_MAX_TOKENS = 12_288
 NANUS_DEFAULT_GPU_TIMEOUT_SECONDS = 780
 NANUS_CUSTOM_PROVIDER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 INFERENCE_LAMBDA_ARN_RE = re.compile(
@@ -166,6 +167,8 @@ def load_nanus_config(env: dict[str, str] | None = None) -> NanusRuntimeConfig:
     if context_budget is None and inference_lambda_arn is not None:
         context_budget = NANUS_DEFAULT_GPU_CONTEXT_BUDGET
     max_tokens = _parse_optional_positive_int(source.get("NANUS_MAX_TOKENS"), "NANUS_MAX_TOKENS")
+    if max_tokens is None and inference_lambda_arn is not None:
+        max_tokens = NANUS_DEFAULT_GPU_MAX_TOKENS
 
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in model):
         raise ValueError("NANUS_MODEL must not contain control characters")
