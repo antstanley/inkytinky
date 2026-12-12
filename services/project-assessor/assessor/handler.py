@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -43,10 +44,29 @@ CORPUS_LIST_PAGES_MAX = 50
 DEFAULT_SQS_MAX_RECEIVE_COUNT = 3
 ROUTING_QUERY_BYTES_MAX = 2_048
 ROUTING_QUERY_README_READ_BYTES_MAX = 4_096
+ROUTING_QUERY_FILENAME_CHARS_MAX = 64
+# Wall clock held back from nanus for output validation, the S3/DynamoDB commit, and failure records.
+ASSESS_COMMIT_RESERVE_SECONDS = 45
+NANUS_TIMEOUT_SECONDS_MIN = 30
+# Delay before a failed job is retried (or dead-lettered) when all jobs share one FIFO group.
+ASSESS_RETRY_VISIBILITY_SECONDS = 30
 
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _single_line(text: str) -> str:
+    """Flattens untrusted repository text to one line of UTF-8-encodable, printable characters.
+
+    Replaces control/format characters, lone surrogates (how Python represents undecodable
+    filenames), and Unicode line separators with spaces, then collapses whitespace.
+    """
+    printable = "".join(
+        " " if unicodedata.category(ch)[0] == "C" or unicodedata.category(ch) in ("Zl", "Zp") else ch
+        for ch in text
+    )
+    return " ".join(printable.split())
 
 
 def extract_routing_query(repo_dir: Path, slug: str, max_bytes: int = ROUTING_QUERY_BYTES_MAX) -> str:
@@ -55,7 +75,10 @@ def extract_routing_query(repo_dir: Path, slug: str, max_bytes: int = ROUTING_QU
         raise ValueError(f"max_bytes must be >= 1, got {max_bytes}")
     parts: list[str] = [f"Project: {slug}"]
     if repo_dir.is_dir():
-        top_entries = sorted(p.name for p in repo_dir.iterdir() if not p.name.startswith("."))[:32]
+        top_names = sorted(p.name for p in repo_dir.iterdir() if not p.name.startswith("."))[:32]
+        top_entries = [
+            name for raw in top_names if (name := _single_line(raw)[:ROUTING_QUERY_FILENAME_CHARS_MAX])
+        ]
         if top_entries:
             parts.append("Files: " + ", ".join(top_entries))
         for readme_name in ("README.md", "README.MD", "readme.md", "README.rst", "README.txt", "README"):
@@ -67,8 +90,7 @@ def extract_routing_query(repo_dir: Path, slug: str, max_bytes: int = ROUTING_QU
                     raw = fh.read(ROUTING_QUERY_README_READ_BYTES_MAX).decode("utf-8", errors="ignore")
             except OSError:
                 raw = ""
-            sanitized = "".join(" " if (ord(ch) < 0x20 or ord(ch) == 0x7F) else ch for ch in raw)
-            cleaned = " ".join(sanitized.split())
+            cleaned = _single_line(raw)
             if cleaned:
                 parts.append(cleaned)
             break
@@ -80,18 +102,33 @@ def extract_routing_query(repo_dir: Path, slug: str, max_bytes: int = ROUTING_QU
 
 
 def _create_lambda_client() -> Any:
-    try:
-        from botocore.config import Config as BotocoreConfig
+    from botocore.config import Config as BotocoreConfig
 
-        return boto3.client(
-            "lambda",
-            config=BotocoreConfig(
-                read_timeout=INFERENCE_PROXY_READ_TIMEOUT_SECONDS,
-                retries={"max_attempts": 1},
-            ),
-        )
-    except Exception:
-        return boto3.client("lambda")
+    # total_max_attempts counts the first call, so 1 disables SDK retries: LambdaOpenAiProxy owns
+    # throttling backoff, and a hidden retry would silently re-run a whole GPU turn.
+    return boto3.client(
+        "lambda",
+        config=BotocoreConfig(
+            read_timeout=INFERENCE_PROXY_READ_TIMEOUT_SECONDS,
+            retries={"total_max_attempts": 1, "mode": "standard"},
+        ),
+    )
+
+
+def _clamp_nanus_timeout(nanus_cfg: NanusRuntimeConfig, deadline: float | None) -> NanusRuntimeConfig:
+    """Shrinks the nanus budget so a slow clone cannot push the run past the hard Lambda timeout.
+
+    `deadline` is the `time.monotonic()` instant at which Lambda kills the microVM. A hard kill
+    records no failed run, so running out of time must surface as an ordinary exception instead.
+    """
+    if deadline is None:
+        return nanus_cfg
+    available = int(deadline - time.monotonic()) - ASSESS_COMMIT_RESERVE_SECONDS
+    if available < NANUS_TIMEOUT_SECONDS_MIN:
+        raise TimeoutError(f"Only {available}s left for nanus before the Lambda deadline")
+    if available >= nanus_cfg.timeout_seconds:
+        return nanus_cfg
+    return dataclasses.replace(nanus_cfg, timeout_seconds=available)
 
 
 def _build_nanus_prompt(
@@ -330,6 +367,7 @@ def _process_record(
     lambda_client: Any = None,
     receive_count: int = 1,
     max_receive_count: int = DEFAULT_SQS_MAX_RECEIVE_COUNT,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     validated_msg = validate_assess_message(msg)
     slug = str(validated_msg["slug"])
@@ -377,6 +415,7 @@ def _process_record(
             output_json_path=output_json_path,
         )
 
+        nanus_cfg = _clamp_nanus_timeout(nanus_cfg, deadline)
         if nanus_cfg.uses_gpu_lambda_proxy:
             assert nanus_cfg.inference_lambda_arn is not None
             routing_query = extract_routing_query(repo_dir, slug)
@@ -562,8 +601,26 @@ def _put_run_record(dynamo: Any, table_name: str, run: dict[str, Any]) -> None:
     )
 
 
-def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
+def _release_failed_message(sqs: Any, queue_url: str, receipt_handle: str) -> None:
+    """Shortens a failed message's visibility timeout so it stops blocking its FIFO group.
+
+    Best effort: if this fails, SQS still redelivers after the queue's full visibility timeout.
+    """
+    try:
+        sqs.change_message_visibility(
+            QueueUrl=queue_url,
+            ReceiptHandle=receipt_handle,
+            VisibilityTimeout=ASSESS_RETRY_VISIBILITY_SECONDS,
+        )
+    except Exception:
+        logger.warning("Could not release failed SQS message early", exc_info=True)
+
+
+def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     """AWS Lambda SQS FIFO entrypoint (batchSize = 1)."""
+    deadline = (
+        time.monotonic() + context.get_remaining_time_in_millis() / 1000 if context is not None else None
+    )
     table_name = os.environ["PROJECTS_TABLE_NAME"]
     corpus_bucket = os.environ["CORPUS_BUCKET_NAME"]
     llm_secret_arn = os.environ.get("NANUS_LLM_SECRET_ARN", "")
@@ -573,6 +630,11 @@ def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     s3 = boto3.client("s3")
     secrets = boto3.client("secretsmanager") if llm_secret_arn.strip() else None
     lambda_client = _create_lambda_client() if os.environ.get("NANUS_INFERENCE_LAMBDA_ARN", "").strip() else None
+
+    # Set only in GPU mode, where every project shares one FIFO group and a failed message would
+    # otherwise stall all assessments for the queue's full visibility timeout on each attempt.
+    release_queue_url = os.environ.get("PROJECT_ASSESS_RELEASE_QUEUE_URL", "").strip()
+    sqs = boto3.client("sqs") if release_queue_url else None
 
     failures: list[dict[str, str]] = []
     for sqs_record in event.get("Records", []):
@@ -595,9 +657,13 @@ def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                 lambda_client=lambda_client,
                 receive_count=receive_count,
                 max_receive_count=max_receive_count,
+                deadline=deadline,
             )
         except Exception:
             logger.exception("Unhandled error processing SQS record messageId=%s", msg_id)
+            receipt_handle = str(sqs_record.get("receiptHandle", ""))
+            if sqs is not None and receipt_handle:
+                _release_failed_message(sqs, release_queue_url, receipt_handle)
             if msg_id:
                 failures.append({"itemIdentifier": msg_id})
     return {"batchItemFailures": failures}

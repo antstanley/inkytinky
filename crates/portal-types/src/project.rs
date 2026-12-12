@@ -755,7 +755,7 @@ pub struct ProjectVerifyMessage {
 pub struct ProjectAssessMessage {
     /// Lease-bound correlation run ID verified by Stage 2 on startup.
     pub run_id: String,
-    /// Target project slug (also used as SQS FIFO `MessageGroupId`).
+    /// Target project slug (also the SQS FIFO `MessageGroupId` outside GPU inference mode).
     pub slug: ProjectSlug,
     /// Canonical HTTPS repository URL.
     pub canonical_repo_url: AbsoluteUrl,

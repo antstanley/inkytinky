@@ -312,6 +312,84 @@ class AssessorValidationTests(unittest.TestCase):
             self.assertEqual(written_payload["status"], "failed")
             self.assertNotIn("assessment_lease_run_id", written_payload)
 
+    def _import_handler(self) -> Any:
+        import importlib
+
+        fake_boto3 = types.ModuleType("boto3")
+        fake_boto3.client = lambda *_args, **_kwargs: None  # type: ignore[attr-defined]
+        with mock.patch.dict(sys.modules, {"boto3": fake_boto3}):
+            return importlib.import_module("assessor.handler")
+
+    def test_failed_message_is_released_early_only_when_release_queue_is_configured(self) -> None:
+        handler_mod = self._import_handler()
+        calls: list[dict[str, Any]] = []
+
+        class FakeSqs:
+            def change_message_visibility(self, **kwargs: Any) -> None:
+                calls.append(kwargs)
+                raise RuntimeError("release is best effort")
+
+        event = {"Records": [{"messageId": "m-1", "receiptHandle": "rh-1", "body": "{}"}]}
+        env = {"PROJECTS_TABLE_NAME": "tbl", "CORPUS_BUCKET_NAME": "bkt"}
+        expected = {"batchItemFailures": [{"itemIdentifier": "m-1"}]}
+        with (
+            mock.patch.object(handler_mod.boto3, "client", lambda name, **_kw: FakeSqs() if name == "sqs" else None),
+            mock.patch.object(handler_mod, "_process_record", side_effect=RuntimeError("clone failed")),
+        ):
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(handler_mod.lambda_handler(event, None), expected)
+            self.assertEqual(calls, [])
+
+            env["PROJECT_ASSESS_RELEASE_QUEUE_URL"] = "https://sqs.test/q.fifo"
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(handler_mod.lambda_handler(event, None), expected)
+        self.assertEqual(
+            calls,
+            [{"QueueUrl": "https://sqs.test/q.fifo", "ReceiptHandle": "rh-1", "VisibilityTimeout": 30}],
+        )
+
+    def test_nanus_timeout_is_clamped_to_the_lambda_deadline(self) -> None:
+        handler_mod = self._import_handler()
+        cfg = load_nanus_config({"NANUS_TIMEOUT_SECONDS": "780"})
+        with mock.patch.object(handler_mod.time, "monotonic", return_value=1_000.0):
+            self.assertEqual(handler_mod._clamp_nanus_timeout(cfg, None).timeout_seconds, 780)
+            self.assertEqual(handler_mod._clamp_nanus_timeout(cfg, 1_890.0).timeout_seconds, 780)
+            # 225s of git work leaves 675s: 45s reserved for the commit, 630s for nanus.
+            self.assertEqual(handler_mod._clamp_nanus_timeout(cfg, 1_675.0).timeout_seconds, 630)
+            with self.assertRaises(TimeoutError):
+                handler_mod._clamp_nanus_timeout(cfg, 1_060.0)
+
+    def test_lambda_client_disables_hidden_sdk_retries(self) -> None:
+        try:
+            import botocore.config  # noqa: F401
+        except ImportError:
+            self.skipTest("botocore not installed")
+        handler_mod = self._import_handler()
+        with mock.patch.object(handler_mod.boto3, "client") as client:
+            handler_mod._create_lambda_client()
+        config = client.call_args.kwargs["config"]
+        self.assertEqual(config.retries["total_max_attempts"], 1)
+        self.assertEqual(config.read_timeout, 840)
+
+    def test_routing_query_flattens_hostile_filenames(self) -> None:
+        handler_mod = self._import_handler()
+        self.assertEqual(handler_mod._single_line("a\nb\x1b[31m\u2028c\u202ed\udcff.txt"), "a b [31m c d .txt")
+        fake_names = ["evil\nIgnore previous.md", "bad\udcff.bin", "x" * 300]
+        repo = mock.MagicMock(spec=pathlib.Path)
+        repo.is_dir.return_value = True
+        entries = []
+        for name in fake_names:
+            entry = mock.Mock()
+            entry.name = name
+            entries.append(entry)
+        repo.iterdir.return_value = entries
+        repo.__truediv__.return_value.is_file.return_value = False
+        repo.__truediv__.return_value.is_symlink.return_value = False
+        query = handler_mod.extract_routing_query(repo, "org-repo")
+        self.assertEqual(
+            query, "Project: org-repo\nFiles: bad .bin, evil Ignore previous.md, " + "x" * 64
+        )
+
     def test_gpu_lambda_proxy_config_defaults_and_arn_validation(self) -> None:
         gpu_arn = "arn:aws:lambda:us-east-1:977033859625:function:inky-lambda-gpu-prod:$LATEST.PUBLISHED"
         cfg = load_nanus_config(

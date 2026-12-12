@@ -787,10 +787,8 @@ class _LambdaProxyHandler(http.server.BaseHTTPRequestHandler):
                     )
                 )
             finally:
-                try:
-                    chunk_queue.put(None, timeout=0.5)
-                except queue.Full:
-                    pass
+                # Must not be dropped when the queue is full: the consumer waits on it to end the response.
+                _enqueue(None)
 
         worker_thread = threading.Thread(target=_worker, daemon=True)
         worker_thread.start()

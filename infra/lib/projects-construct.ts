@@ -30,6 +30,7 @@ import {
   NANUS_TIMEOUT_SECONDS_GPU,
   PROJECT_ASSESS_EPHEMERAL_STORAGE_MIB,
   PROJECT_ASSESS_ESM_MAX_CONCURRENCY,
+  PROJECT_ASSESS_ESM_MAX_CONCURRENCY_GPU,
   PROJECT_ASSESS_LAMBDA_MEMORY_MIB,
   PROJECT_ASSESS_LAMBDA_TIMEOUT_SECONDS,
   PROJECT_ASSESS_MAX_RECEIVE_COUNT,
@@ -148,6 +149,9 @@ export class ProjectsConstruct extends Construct {
       environment: {
         PROJECTS_TABLE_NAME: this.projectsTable.tableName,
         PROJECT_ASSESS_QUEUE_URL: this.assessQueue.queueUrl,
+        // One shared FIFO group only when jobs must be paired 1:1 with the single GPU environment;
+        // otherwise each project keeps its own group so one failing repo cannot stall the rest.
+        PROJECT_ASSESS_SINGLE_GROUP: usesGpuInference ? 'true' : 'false',
         RUST_LOG: 'info,portal_core=info,project_verifier_lambda=info',
       },
     });
@@ -174,18 +178,22 @@ export class ProjectsConstruct extends Construct {
             NANUS_INFERENCE_LAMBDA_ARN: inferenceLambdaArn,
             NANUS_INFERENCE_STREAMING: config.inferenceStreaming ? 'true' : 'false',
             NANUS_TIMEOUT_SECONDS: String(NANUS_TIMEOUT_SECONDS_GPU),
+            // Lets the assessor release failed messages early: they block the shared FIFO group.
+            PROJECT_ASSESS_RELEASE_QUEUE_URL: this.assessQueue.queueUrl,
           }
         : {
             NANUS_LLM_SECRET_ARN: config.nanusLlmSecretArn,
           }),
     };
     this.assessorLambda = createAssessorFunction(this, config, assessorEnv);
-    // SQS FIFO single MessageGroupId ("project-assess") + batchSize 1 enforces strictly 1 in-flight
-    // Stage-2 assessment at a time; maxConcurrency = 2 satisfies AWS Lambda's ESM minimum floor.
+    // In GPU mode the single MessageGroupId ("project-assess") + batchSize 1 enforces strictly 1
+    // in-flight assessment at a time; maxConcurrency = 2 only satisfies AWS Lambda's ESM floor.
     this.assessorLambda.addEventSource(
       new SqsEventSource(this.assessQueue, {
         batchSize: 1,
-        maxConcurrency: PROJECT_ASSESS_ESM_MAX_CONCURRENCY,
+        maxConcurrency: usesGpuInference
+          ? PROJECT_ASSESS_ESM_MAX_CONCURRENCY_GPU
+          : PROJECT_ASSESS_ESM_MAX_CONCURRENCY,
         reportBatchItemFailures: true,
       }),
     );

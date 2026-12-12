@@ -27,9 +27,10 @@ export const PROJECT_ASSESS_EPHEMERAL_STORAGE_MIB = 4_096;
 export const PROJECT_ASSESS_LAMBDA_TIMEOUT_SECONDS = 900;
 export const PROJECT_ASSESS_VISIBILITY_TIMEOUT_SECONDS = 1_080;
 export const NANUS_TIMEOUT_SECONDS_GPU = 780;
-// AWS Lambda SQS Event Source Mapping enforces ScalingConfig.MaximumConcurrency >= 2;
-// strict 1-at-a-time execution is enforced by SQS FIFO single MessageGroupId ("project-assess") + batchSize 1.
-export const PROJECT_ASSESS_ESM_MAX_CONCURRENCY = 2;
+export const PROJECT_ASSESS_ESM_MAX_CONCURRENCY = 3;
+// AWS Lambda SQS Event Source Mapping enforces ScalingConfig.MaximumConcurrency >= 2, so GPU mode's strict
+// 1-at-a-time execution comes from the SQS FIFO single MessageGroupId ("project-assess") + batchSize 1.
+export const PROJECT_ASSESS_ESM_MAX_CONCURRENCY_GPU = 2;
 export const PROJECT_ASSESS_MAX_RECEIVE_COUNT = 3;
 export const PROJECT_WATCHER_LAMBDA_MEMORY_MIB = 256;
 export const PROJECT_WATCHER_LAMBDA_TIMEOUT_SECONDS = 60;

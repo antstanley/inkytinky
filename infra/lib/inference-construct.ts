@@ -3,7 +3,9 @@ import {
   GatewayVpcEndpointAwsService,
   type IVpc,
   InstanceType,
+  InterfaceVpcEndpointAwsService,
   IpAddresses,
+  Port,
   SecurityGroup,
   SubnetType,
   Vpc,
@@ -171,6 +173,7 @@ function createInferenceExecutionRole(scope: Construct, modelBucketName: string)
  * Provisions the private, scale-to-zero AWS Lambda Managed Instances (GPU) inference tier:
  * - Dedicated `PRIVATE_ISOLATED` VPC (`10.78.0.0/16`, zero IGW, zero NAT GW, zero public IPv4)
  * - S3 VPC Gateway Endpoint (`$0.00/GB` model & `.ikv` cartridge pulls) + zero-inbound Security Group
+ * - CloudWatch Logs VPC Interface Endpoint (function logs; billed hourly per AZ even at zero scale)
  * - Native `AWS::Lambda::CapacityProvider` (`x86_64`, `g6e.xlarge`, `MaxVCpuCount >= 12`)
  * - Native `AWS::Lambda::Function` (`inky-lambda-gpu-<env>:$LATEST.PUBLISHED`) with `AcceleratorConfig`,
  *   `PerExecutionEnvironmentMaxConcurrency = 1`, `MinExecutionEnvironments = 0`, `MaxExecutionEnvironments = 1`,
@@ -217,6 +220,23 @@ export class InferenceConstruct extends Construct {
       vpc: this.vpc as unknown as IVpc,
       description: 'Zero-inbound security group for Lambda Managed Instances GPU inference',
       allowAllOutbound: true,
+    });
+
+    // Managed Instances ship function logs through this VPC, which has no other route to CloudWatch.
+    const logsEndpointSecurityGroup = new SecurityGroup(this, 'LogsEndpointSecurityGroup', {
+      vpc: this.vpc as unknown as IVpc,
+      description: 'HTTPS from GPU inference instances to the CloudWatch Logs endpoint',
+      allowAllOutbound: false,
+    });
+    logsEndpointSecurityGroup.addIngressRule(
+      this.securityGroup,
+      Port.tcp(443),
+      'GPU inference function logs',
+    );
+    this.vpc.addInterfaceEndpoint('LogsInterfaceEndpoint', {
+      service: InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS,
+      securityGroups: [logsEndpointSecurityGroup],
+      open: false,
     });
 
     const operatorRole = new Role(this, 'CapacityProviderOperatorRole', {

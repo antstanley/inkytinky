@@ -200,9 +200,12 @@ pub const PROJECT_ASSESS_MEMORY_MIB: u32 = 3_008;
 /// Ephemeral `/tmp` storage in MiB for shallow git clone and `nanus` workspace.
 pub const PROJECT_ASSESS_EPHEMERAL_STORAGE_MIB: u32 = 4_096;
 
-/// Effective maximum concurrent Stage-2 LLM microVMs (1:1 with single GPU env), enforced via
-/// SQS FIFO single constant `MessageGroupId = "project-assess"` + `batchSize = 1` (ESM floor `2`).
-pub const PROJECT_ASSESS_MAX_CONCURRENCY: u32 = 1;
+/// SQS FIFO ESM `maxConcurrency` cap bounding concurrent Stage-2 LLM microVMs.
+pub const PROJECT_ASSESS_MAX_CONCURRENCY: u32 = 3;
+
+/// Effective maximum concurrent Stage-2 microVMs under GPU inference (1:1 with the single GPU env),
+/// enforced via one constant SQS FIFO `MessageGroupId = "project-assess"` + `batchSize = 1`.
+pub const PROJECT_ASSESS_MAX_CONCURRENCY_GPU: u32 = 1;
 
 /// Maximum routed cartridge chunk identifiers stored in `AssessmentInferenceTelemetry.routed_chunks`.
 pub const INFERENCE_ROUTED_CHUNKS_MAX: usize = 8;
@@ -237,6 +240,7 @@ const _: () = {
     assert!(PROJECT_SUBMIT_GLOBAL_HOURLY_DEFAULT <= PROJECT_SUBMIT_GLOBAL_HOURLY_MAX);
     assert!(PROJECT_SUBMIT_CLIENT_DAILY_DEFAULT <= PROJECT_SUBMIT_CLIENT_DAILY_MAX);
     assert!(PROJECT_ASSESS_LEASE_SECONDS > PROJECT_ASSESS_TIMEOUT_SECONDS);
-    assert!(PROJECT_ASSESS_MAX_CONCURRENCY == 1);
+    assert!(PROJECT_ASSESS_MAX_CONCURRENCY_GPU == 1);
+    assert!(PROJECT_ASSESS_MAX_CONCURRENCY >= PROJECT_ASSESS_MAX_CONCURRENCY_GPU);
     assert!(PROJECT_WATCHER_DELAY_SECONDS_MAX <= 900);
 };

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use aws_lambda_events::sqs::SqsEvent;
 use lambda_runtime::{Error, LambdaEvent, service_fn};
-use portal_aws::build_verifier_adapters;
+use portal_aws::{AssessFifoGrouping, build_verifier_adapters};
 use portal_core::project_verifier::ProjectVerifierService;
 use project_verifier_lambda::config::VerifierConfig;
 use project_verifier_lambda::git_http::GitSmartHttpInspector;
@@ -16,9 +16,18 @@ async fn main() -> Result<(), Error> {
     init_tracing();
 
     let cfg = VerifierConfig::from_env().map_err(|err| Error::from(err.to_string()))?;
-    let adapters = build_verifier_adapters(&cfg.projects_table_name, &cfg.project_assess_queue_url)
-        .await
-        .map_err(|err| Error::from(err.to_string()))?;
+    let assess_grouping = if cfg.project_assess_single_group {
+        AssessFifoGrouping::SingleGroup
+    } else {
+        AssessFifoGrouping::PerProject
+    };
+    let adapters = build_verifier_adapters(
+        &cfg.projects_table_name,
+        &cfg.project_assess_queue_url,
+        assess_grouping,
+    )
+    .await
+    .map_err(|err| Error::from(err.to_string()))?;
     let inspector =
         Arc::new(GitSmartHttpInspector::new().map_err(|err| Error::from(err.to_string()))?);
     let service = Arc::new(ProjectVerifierService::new(

@@ -18,7 +18,7 @@ pub use cloudfront::CloudFrontInvalidator;
 pub use dynamo_projects::DynamoProjectStore;
 pub use s3_store::{S3CorpusStore, S3IndexStorage};
 pub use secrets::CachedSecretsProvider;
-pub use sqs_projects::SqsProjectQueue;
+pub use sqs_projects::{AssessFifoGrouping, SqsProjectQueue};
 
 use std::sync::Arc;
 
@@ -98,17 +98,17 @@ pub struct VerifierAwsAdapters {
 pub async fn build_verifier_adapters(
     projects_table_name: &str,
     project_assess_queue_url: &str,
+    assess_grouping: AssessFifoGrouping,
 ) -> Result<VerifierAwsAdapters, CoreError> {
     let sdk = load_sdk_config().await;
     let dynamo_client = aws_sdk_dynamodb::Client::new(&sdk);
     let sqs_client = aws_sdk_sqs::Client::new(&sdk);
     let clock = Arc::new(SystemClock::new());
     let projects = Arc::new(DynamoProjectStore::new(dynamo_client, projects_table_name)?);
-    let project_queue = Arc::new(SqsProjectQueue::new(
-        sqs_client,
-        None,
-        Some(project_assess_queue_url.to_owned()),
-    )?);
+    let project_queue = Arc::new(
+        SqsProjectQueue::new(sqs_client, None, Some(project_assess_queue_url.to_owned()))?
+            .with_assess_grouping(assess_grouping),
+    );
     Ok(VerifierAwsAdapters {
         projects,
         project_queue,

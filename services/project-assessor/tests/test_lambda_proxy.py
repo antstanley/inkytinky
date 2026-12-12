@@ -10,10 +10,12 @@ import sys
 import time
 import unittest
 from typing import Any
+from unittest import mock
 
 SERVICE_ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SERVICE_ROOT))
 
+from assessor import lambda_proxy  # noqa: E402
 from assessor.lambda_proxy import (  # noqa: E402
     INFERENCE_MAX_TOKENS_CEILING,
     LambdaOpenAiProxy,
@@ -199,6 +201,39 @@ class LambdaProxyTests(unittest.TestCase):
             self.assertEqual(attempts["count"], 2)
             self.assertIn(b": keepalive\n\n", body)
             self.assertIn(b'"ok"', body)
+
+    def test_stalled_client_with_full_queue_still_receives_end_of_stream(self) -> None:
+        class TwoChunkLambdaClient:
+            def invoke_with_response_stream(self, **_kwargs: Any) -> dict[str, Any]:
+                return {
+                    "EventStream": [
+                        {"PayloadChunk": {"Payload": b"data: one\n\n"}},
+                        {"PayloadChunk": {"Payload": b"data: [DONE]\n\n"}},
+                        {"InvokeComplete": {}},
+                    ]
+                }
+
+        real_write = lambda_proxy._LambdaProxyHandler._write_http_chunk
+
+        def stalled_write(handler: Any, payload: bytes) -> None:
+            if payload == b"data: one\n\n":
+                time.sleep(0.9)
+            real_write(handler, payload)
+
+        with (
+            mock.patch.object(lambda_proxy, "_CHUNK_QUEUE_MAXSIZE", 1),
+            mock.patch.object(lambda_proxy._LambdaProxyHandler, "_write_http_chunk", stalled_write),
+            LambdaOpenAiProxy(
+                TwoChunkLambdaClient(),
+                "arn:aws:lambda:us-east-1:977033859625:function:inky-lambda-gpu-prod:$LATEST.PUBLISHED",
+                session_id="run-stalled",
+            ) as proxy,
+        ):
+            req = json.dumps({"messages": [{"role": "user", "content": "hi"}]}).encode("utf-8")
+            # Reads to the terminal chunk; without one this raises a socket timeout.
+            status, _, body = _post_raw(proxy.port, "/v1/chat/completions", req)
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"data: one\n\ndata: [DONE]\n\n")
 
     def test_buffered_fallback_synthesizes_openai_sse_frames(self) -> None:
         completion = {

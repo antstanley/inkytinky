@@ -310,8 +310,8 @@ describe('PortalStack CDK topology and security boundaries', () => {
       ]),
     });
 
-    // Stage-2 FIFO assess queue + bounded concurrency ESM (batchSize 1, AWS ESM floor maxConcurrency 2;
-    // strict 1-at-a-time execution is enforced by SQS FIFO single MessageGroupId = "project-assess").
+    // Stage-2 FIFO assess queue + bounded concurrency ESM. Without GPU inference each project keeps
+    // its own FIFO group, so failures stay isolated and 3 assessments run in parallel.
     template.hasResourceProperties('AWS::SQS::Queue', {
       FifoQueue: true,
       VisibilityTimeout: 1080,
@@ -319,8 +319,13 @@ describe('PortalStack CDK topology and security boundaries', () => {
     });
     template.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
       BatchSize: 1,
-      ScalingConfig: { MaximumConcurrency: 2 },
+      ScalingConfig: { MaximumConcurrency: 3 },
       FunctionResponseTypes: ['ReportBatchItemFailures'],
+    });
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Environment: {
+        Variables: Match.objectLike({ PROJECT_ASSESS_SINGLE_GROUP: 'false' }),
+      },
     });
 
     // Stage-2 microVM Lambda provisioned with 3008 MiB RAM, 4096 MiB /tmp, 900s timeout, and configurable nanus env.
@@ -334,6 +339,7 @@ describe('PortalStack CDK topology and security boundaries', () => {
           NANUS_PROVIDER: 'anthropic',
           NANUS_MODEL: 'claude-sonnet-4-20250514',
           SQS_MAX_RECEIVE_COUNT: '3',
+          PROJECT_ASSESS_RELEASE_QUEUE_URL: Match.absent(),
         }),
       },
     });
@@ -595,9 +601,24 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
     t.hasResourceProperties('AWS::EC2::VPC', {
       CidrBlock: '10.78.0.0/16',
     });
-    t.resourceCountIs('AWS::EC2::VPCEndpoint', 1);
+    t.resourceCountIs('AWS::EC2::VPCEndpoint', 2);
     t.hasResourceProperties('AWS::EC2::VPCEndpoint', {
       VpcEndpointType: 'Gateway',
+    });
+    // Function logs leave the isolated VPC only through this endpoint, reachable only on 443 from the GPU SG.
+    t.hasResourceProperties('AWS::EC2::VPCEndpoint', {
+      VpcEndpointType: 'Interface',
+      ServiceName: 'com.amazonaws.us-east-1.logs',
+      PrivateDnsEnabled: true,
+    });
+    t.resourceCountIs('AWS::EC2::SecurityGroupIngress', 1);
+    t.hasResourceProperties('AWS::EC2::SecurityGroupIngress', {
+      FromPort: 443,
+      ToPort: 443,
+      GroupId: { 'Fn::GetAtt': [Match.stringLikeRegexp('LogsEndpointSecurityGroup'), 'GroupId'] },
+      SourceSecurityGroupId: {
+        'Fn::GetAtt': [Match.stringLikeRegexp('InferenceSecurityGroup'), 'GroupId'],
+      },
     });
     const sgs = t.findResources('AWS::EC2::SecurityGroup');
     for (const sg of Object.values(sgs)) {
@@ -696,7 +717,18 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
           NANUS_INFERENCE_STREAMING: 'true',
           NANUS_TIMEOUT_SECONDS: '780',
           NANUS_INFERENCE_LAMBDA_ARN: Match.anyValue(),
+          PROJECT_ASSESS_RELEASE_QUEUE_URL: Match.anyValue(),
         }),
+      },
+    });
+    // GPU mode serializes all assessments through one FIFO group (ESM floor is 2).
+    t.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
+      BatchSize: 1,
+      ScalingConfig: { MaximumConcurrency: 2 },
+    });
+    t.hasResourceProperties('AWS::Lambda::Function', {
+      Environment: {
+        Variables: Match.objectLike({ PROJECT_ASSESS_SINGLE_GROUP: 'true' }),
       },
     });
     const assessorPolicyEntry = Object.entries(policies).find(([id]) =>
@@ -706,6 +738,7 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
     const assessorPolicyJson = JSON.stringify(assessorPolicyEntry?.[1]);
     expect(assessorPolicyJson).toContain('lambda:InvokeFunction');
     expect(assessorPolicyJson).toContain(':$LATEST.PUBLISHED');
+    expect(assessorPolicyJson).toContain('sqs:ChangeMessageVisibility');
     expect(assessorPolicyJson).not.toContain('secretsmanager:GetSecretValue');
 
     t.hasOutput('InferenceFunctionArn', { Value: Match.anyValue() });
