@@ -295,6 +295,7 @@ describe('Interactive Dependents Graph sidebar visualization, interactions & WCA
       direction: 'dependents',
       maxDepth: 2,
       maxObservedDepth: 2,
+      rootParents: [],
       rootIncomingCount: 1,
       rootOutgoingCount: 1,
       truncated: false,

@@ -84,20 +84,19 @@
 
 <style>
   .result-card {
-    background-color: var(--surface-banner);
-    border: 1px solid var(--border-subtle);
-    border-left: 3px solid var(--border-subtle);
+    background-color: transparent;
+    border: 1px solid transparent;
     border-radius: var(--radius-sm);
     padding: 16px 18px;
     display: flex;
     flex-direction: column;
     gap: 10px;
-    transition: border-left-color 120ms ease-out, background-color 120ms ease-out;
+    transition: border-color 120ms ease-out, background-color 120ms ease-out;
   }
 
   .result-card:hover,
   .result-card:focus-within {
-    border-left-color: var(--accent-primary);
+    border-color: var(--border-strong);
     background-color: var(--surface-panel);
   }
 
@@ -176,8 +175,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding-top: 8px;
-    border-top: 1px solid var(--border-subtle);
+    padding-top: 6px;
   }
 
   .badges {

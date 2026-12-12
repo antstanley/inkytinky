@@ -23,11 +23,10 @@
 </svelte:head>
 
 <div class="home-stack">
-  <section class="corpus-search-bar" aria-label="Search the research corpus">
-    <div class="compact-search-box">
+  <InklingBanner>
+    <section class="hero-search" aria-label="Search the research corpus">
       <SearchBar
         value={query}
-        compact
         inputId="home-search-input"
         placeholder="Search research corpus…"
         onValueChange={(next) => {
@@ -35,22 +34,20 @@
         }}
         onSubmit={submitSearch}
       />
-    </div>
 
-    <nav class="collections-strip" aria-label="Collection filter shortcuts">
-      {#each COLLECTION_SHORTCUTS as col (col.id)}
-        <a
-          class="collection-chip"
-          href="/search?path_glob={encodeURIComponent(col.pathGlob)}"
-          title={col.description}
-        >
-          {col.label}
-        </a>
-      {/each}
-    </nav>
-  </section>
-
-  <InklingBanner />
+      <nav class="collections-strip" aria-label="Collection filter shortcuts">
+        {#each COLLECTION_SHORTCUTS as col (col.id)}
+          <a
+            class="collection-chip"
+            href="/search?path_glob={encodeURIComponent(col.pathGlob)}"
+            title={col.description}
+          >
+            {col.label}
+          </a>
+        {/each}
+      </nav>
+    </section>
+  </InklingBanner>
 
   <ProjectMatrixDashboard />
 
@@ -88,20 +85,11 @@
     gap: 16px;
   }
 
-  .corpus-search-bar {
+  .hero-search {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px 16px;
-    padding-bottom: 10px;
-    border-bottom: 1px solid var(--border-subtle);
-  }
-
-  .compact-search-box {
-    flex: 0 1 380px;
+    flex-direction: column;
+    gap: 10px;
     width: 100%;
-    max-width: 380px;
   }
 
   .collections-strip {
@@ -170,7 +158,6 @@
   .seed-card {
     background-color: var(--surface-panel);
     border: 1px solid var(--border-subtle);
-    border-top: 2px solid var(--accent-primary);
     border-radius: var(--radius-sm);
     padding: 16px;
     display: flex;
@@ -227,8 +214,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: 14px;
-    padding-top: 8px;
-    border-top: 1px solid var(--border-subtle);
+    padding-top: 6px;
     font-family: var(--font-mono);
     font-size: 0.8rem;
   }

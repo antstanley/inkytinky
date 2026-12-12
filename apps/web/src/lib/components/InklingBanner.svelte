@@ -1,8 +1,15 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { BANNER_L2A, BANNER_L2A_ALT } from '#lib/banner/l2a.ts';
   import MascotArt from '#lib/components/MascotArt.svelte';
   import { ARCHIVAL_CORPUS_DOCUMENT_COUNT } from '#lib/limits.ts';
   import { searchClient } from '#lib/search/client.svelte.ts';
+
+  interface Props {
+    children?: Snippet;
+  }
+
+  let { children }: Props = $props();
 
   function getIndexedDocumentCount(): number | null {
     const gen = searchClient.statusSnapshot?.generation;
@@ -21,21 +28,31 @@
 </script>
 
 <section class="inkling-banner" aria-labelledby="hero-title">
-  <div class="copy-col">
-    <p class="eyebrow">
-      <span aria-hidden="true">├─ </span>INKLING 2 MINI · TINKY WITH INKY
-    </p>
+  <div class="art-stage">
+    <MascotArt
+      art={BANNER_L2A}
+      alt={BANNER_L2A_ALT}
+      variant="hero"
+      scrollDissipate
+      twinkleCartridges
+    />
+  </div>
 
+  <div class="copy-col">
     <div class="headline-group">
+      <p class="eyebrow">
+        <span aria-hidden="true">├─ </span>INKLING 2 MINI · TINKY WITH INKY
+      </p>
       <h1 id="hero-title" class="hero-title">
         inkytinky<span class="cursor-bar" aria-hidden="true">_</span>
       </h1>
-      <p class="subtitle">
-        Citation-verified OKF corpus behind the
-        <span class="engine-name">erisinky</span> Rust &amp; Metal inference engine — KV-cache
-        cartridges, sparse paging &amp; quantization.
-      </p>
     </div>
+
+    {#if children}
+      <div class="banner-slot">
+        {@render children()}
+      </div>
+    {/if}
 
     <div class="telemetry-strip">
       {#if indexedCount !== null}
@@ -65,10 +82,6 @@
       </span>
     </div>
   </div>
-
-  <div class="art-stage">
-    <MascotArt art={BANNER_L2A} alt={BANNER_L2A_ALT} variant="hero" />
-  </div>
 </section>
 
 <style>
@@ -76,10 +89,10 @@
     position: relative;
     width: 100%;
     max-width: var(--max-width-portal);
-    height: 440px;
+    height: 640px;
     margin: 0 auto;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 480px;
+    grid-template-columns: 650px minmax(0, 1fr);
     grid-template-rows: 100%;
     overflow: hidden;
   }
@@ -89,8 +102,8 @@
     z-index: 1;
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
-    padding: 28px 36px 24px 0;
+    gap: 28px;
+    padding: 28px 0 24px 28px;
     min-width: 0;
   }
 
@@ -108,7 +121,7 @@
   .headline-group {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 10px;
   }
 
   .hero-title {
@@ -125,28 +138,20 @@
     color: var(--accent-primary);
   }
 
-  .subtitle {
-    margin: 0;
-    max-width: 60ch;
-    font-family: var(--font-mono);
-    font-size: 0.90625rem;
-    font-weight: 400;
-    line-height: 1.6;
-    color: var(--ink-secondary);
-  }
-
-  .engine-name {
-    color: var(--accent-parchment);
-    font-weight: 500;
+  .banner-slot {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
   }
 
   .telemetry-strip {
+    margin-top: auto;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 8px 12px;
-    padding-top: 20px;
-    border-top: 1px solid var(--border-subtle);
+    padding-top: 16px;
     font-family: var(--font-mono);
     font-size: 0.78125rem;
     color: var(--ink-muted);
@@ -177,6 +182,13 @@
     display: flex;
     overflow: hidden;
     --mascot-fade-bg: var(--surface-canvas);
+  }
+
+  @media (max-width: 1199px) {
+    .inkling-banner {
+      height: 540px;
+      grid-template-columns: 520px minmax(0, 1fr);
+    }
   }
 
   @media (max-width: 959px) {

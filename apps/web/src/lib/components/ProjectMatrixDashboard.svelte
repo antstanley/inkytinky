@@ -288,12 +288,11 @@
   .dashboard-section {
     background-color: var(--surface-banner);
     border: 1px solid var(--border-subtle);
-    border-top: 2px solid var(--accent-primary);
     border-radius: var(--radius-sm);
     padding: 18px 20px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 18px;
   }
 
   .dashboard-header {
@@ -363,8 +362,6 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px 16px;
-    padding-top: 8px;
-    border-top: 1px solid var(--border-subtle);
   }
 
   .arch-filter-group {
@@ -424,7 +421,6 @@
     padding: 3px 10px;
     background-color: transparent;
     border: 1px solid var(--border-subtle);
-    border-bottom: 2px solid transparent;
     border-radius: var(--radius-sm);
     font-family: var(--font-mono);
     font-size: 0.76rem;
@@ -439,9 +435,8 @@
 
   .cat-tab[aria-selected='true'] {
     color: var(--ink-primary);
-    border-color: var(--border-strong);
-    border-bottom-color: var(--accent-primary);
-    background-color: var(--surface-panel);
+    border-color: var(--accent-primary);
+    background-color: var(--surface-accent-subtle);
   }
 
   .kpi-strip {
@@ -623,7 +618,6 @@
   }
 
   .state-box.error {
-    border-left: 3px solid var(--status-danger);
     color: var(--status-danger);
   }
 

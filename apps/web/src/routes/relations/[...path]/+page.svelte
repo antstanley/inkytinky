@@ -342,7 +342,7 @@
   .relations-page {
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 24px;
   }
 
   .relations-toolbar {
@@ -351,8 +351,6 @@
     justify-content: space-between;
     align-items: flex-end;
     gap: 14px 20px;
-    padding-bottom: 14px;
-    border-bottom: 1px solid var(--border-subtle);
   }
 
   .toolbar-title h1 {
@@ -410,10 +408,6 @@
     flex-direction: column;
     gap: 12px;
     min-width: 0;
-  }
-
-  .center-pane {
-    border-top: 3px solid var(--accent-primary);
   }
 
   .pane-heading,
@@ -548,7 +542,7 @@
   }
 
   .status-warn {
-    border-left: 3px solid var(--status-warning);
+    color: var(--status-warning);
   }
 
   @media (max-width: 767px) {

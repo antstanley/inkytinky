@@ -63,20 +63,11 @@
   .project-card {
     background-color: var(--surface-panel);
     border: 1px solid var(--border-subtle);
-    border-top: 2px solid var(--accent-primary);
     border-radius: var(--radius-sm);
     padding: 16px;
     display: flex;
     flex-direction: column;
     gap: 10px;
-  }
-
-  .project-card.tone-warning {
-    border-top-color: var(--status-warning);
-  }
-
-  .project-card.tone-danger {
-    border-top-color: var(--status-danger);
   }
 
   .card-top {
@@ -167,8 +158,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: 14px;
-    padding-top: 8px;
-    border-top: 1px solid var(--border-subtle);
+    padding-top: 6px;
     font-family: var(--font-mono);
     font-size: 0.8rem;
   }

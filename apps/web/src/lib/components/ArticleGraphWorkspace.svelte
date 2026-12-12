@@ -40,6 +40,7 @@
   let loadingGraph = $state(false);
   let graphError = $state<string | null>(null);
   let reloadTick = $state(0);
+  let navHistory = $state<readonly { readonly path: string; readonly title: string }[]>([]);
 
   let isIndexHydrated = $derived(
     searchClient.stage === 'meta_ready' || searchClient.stage === 'regions_ready',
@@ -66,6 +67,15 @@
   }
 
   function handleSelectArticle(nextPath: string): void {
+    if (nextPath === corpusPath) {
+      return;
+    }
+    const existingIdx = navHistory.findIndex((entry) => entry.path === nextPath);
+    if (existingIdx !== -1) {
+      navHistory = navHistory.slice(0, existingIdx);
+    } else if (corpusPath.length > 0) {
+      navHistory = [...navHistory, { path: corpusPath, title: displayTitle }];
+    }
     void goto(buildRouteUrl(nextPath, depth, direction));
   }
 
@@ -206,6 +216,9 @@
   let displayTitle = $derived(
     loaded?.frontmatter?.title ?? loaded?.lookupItem?.title ?? corpusPath,
   );
+  let parentArticle = $derived(
+    navHistory.length > 0 ? (navHistory[navHistory.length - 1] ?? null) : null,
+  );
   let shortHash = $derived(loaded !== null ? loaded.verification.computed_hash.slice(0, 19) : '');
 </script>
 
@@ -220,6 +233,7 @@
     <DependencyGraphSidebar
       rootPath={corpusPath}
       {graph}
+      {parentArticle}
       {depth}
       {direction}
       loading={loadingGraph}
@@ -359,8 +373,8 @@
   /* Canonical 1/3 left graph sidebar, 2/3 right article reader split */
   .split-workspace {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-    gap: 24px;
+    grid-template-columns: 460px minmax(0, 1fr);
+    gap: 36px;
     align-items: start;
   }
 
@@ -370,17 +384,11 @@
   }
 
   .reading-article {
-    background-color: var(--surface-banner);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    padding: 24px 28px;
     min-width: 0;
   }
 
   .doc-header {
-    padding-bottom: 16px;
-    margin-bottom: 22px;
-    border-bottom: 1px solid var(--border-subtle);
+    margin-bottom: 28px;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -542,11 +550,6 @@
     border-radius: var(--radius-sm);
   }
 
-  .state-error,
-  .withheld-card {
-    border-left: 3px solid var(--status-danger);
-  }
-
   .error-path,
   .hash-compare {
     font-family: var(--font-mono);
@@ -581,14 +584,17 @@
     background-color: var(--surface-hover);
   }
 
+  @media (max-width: 1099px) {
+    .split-workspace {
+      grid-template-columns: 380px minmax(0, 1fr);
+      gap: 24px;
+    }
+  }
+
   @media (max-width: 959px) {
     .split-workspace {
       grid-template-columns: minmax(0, 1fr);
       gap: 18px;
-    }
-
-    .reading-article {
-      padding: 18px 16px;
     }
   }
 </style>

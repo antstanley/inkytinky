@@ -15,7 +15,7 @@
   import SearchBar from '#lib/components/SearchBar.svelte';
   import { SEARCH_DEBOUNCE_MS, SEARCH_PAGE_RESULTS_DEFAULT } from '#lib/limits.ts';
   import { searchClient } from '#lib/search/client.svelte.ts';
-  import { formatCountPrecision } from '#lib/search/helpers.ts';
+  import { COLLECTION_SHORTCUTS, formatCountPrecision } from '#lib/search/helpers.ts';
 
   function parseGranularity(val: string | null): 'concept' | 'section' {
     return val === 'section' ? 'section' : 'concept';
@@ -49,6 +49,76 @@
   let initial = readUrlState(page.url.searchParams);
   let query = $state(initial.query);
   let filters = $state<SearchFilterState>(initial.filters);
+  interface ActiveFilterChip {
+    readonly id: string;
+    readonly key: string;
+    readonly value: string;
+    readonly clearPatch: Partial<SearchFilterState>;
+  }
+
+  let filtersCollapsed = $state(true);
+  let activeFilterChips = $derived.by((): ActiveFilterChip[] => {
+    const chips: ActiveFilterChip[] = [];
+    if (filters.granularity !== 'concept') {
+      chips.push({
+        id: 'granularity',
+        key: 'granularity',
+        value: filters.granularity,
+        clearPatch: { granularity: 'concept' },
+      });
+    }
+    if (filters.ranking !== 'auto') {
+      chips.push({
+        id: 'ranking',
+        key: 'ranking',
+        value: filters.ranking,
+        clearPatch: { ranking: 'auto' },
+      });
+    }
+    if (filters.pathGlob.length > 0) {
+      const matched = COLLECTION_SHORTCUTS.find((c) => c.pathGlob === filters.pathGlob);
+      chips.push({
+        id: 'pathGlob',
+        key: 'collection',
+        value: matched !== undefined ? matched.label : filters.pathGlob,
+        clearPatch: { pathGlob: '' },
+      });
+    }
+    if (filters.conceptType.length > 0) {
+      chips.push({
+        id: 'conceptType',
+        key: 'type',
+        value: filters.conceptType,
+        clearPatch: { conceptType: '' },
+      });
+    }
+    if (filters.trustTier.length > 0) {
+      chips.push({
+        id: 'trustTier',
+        key: 'trust',
+        value: filters.trustTier,
+        clearPatch: { trustTier: '' },
+      });
+    }
+    if (filters.lifecycleStatus.length > 0) {
+      chips.push({
+        id: 'lifecycleStatus',
+        key: 'lifecycle',
+        value: filters.lifecycleStatus,
+        clearPatch: { lifecycleStatus: '' },
+      });
+    }
+    if (filters.tag.length > 0) {
+      chips.push({
+        id: 'tag',
+        key: 'tag',
+        value: filters.tag,
+        clearPatch: { tag: '' },
+      });
+    }
+    return chips;
+  });
+  let activeFilterCount = $derived(activeFilterChips.length);
 
   let items = $state<readonly SearchItem[]>([]);
   let totalMatches = $state<CountPrecision | null>(null);
@@ -245,27 +315,67 @@
     />
   </div>
 
-  <div class="workspace-grid">
-    <FacetPanel {filters} onUpdate={updateFilters} onReset={resetAllFilters} />
+  <div class="workspace-grid" class:filters-collapsed={filtersCollapsed}>
+    <FacetPanel
+      {filters}
+      collapsed={filtersCollapsed}
+      onUpdate={updateFilters}
+      onReset={resetAllFilters}
+    />
 
     <section class="results-column" aria-label="Search results">
-      <div class="status-strip" role="status" aria-live="polite">
-        {#if searchClient.stage === 'loading_manifest' || searchClient.stage === 'idle'}
-          <span>Hydrating local okf-search-wasm shards…</span>
-        {:else if searchClient.stage === 'error'}
-          <span class="tone-danger">✕ Search index failed to hydrate: {searchClient.workerError}</span>
-        {:else if searching}
-          <span>Searching local index…</span>
-        {:else if searchError !== null}
-          <span class="tone-danger">✕ {searchError}</span>
-        {:else if totalMatches !== null}
-          <span>{formatCountPrecision(totalMatches, items.length)}</span>
-          {#if searchClient.stage === 'meta_ready'}
-            <span class="stage-note">▲ Stage 1 metadata results — refining when body regions finish</span>
+      <div class="status-strip">
+        <div class="filter-controls-row">
+          <button
+            type="button"
+            class="filters-toggle"
+            aria-expanded={!filtersCollapsed}
+            aria-controls="desktop-facet-rail"
+            onclick={() => {
+              filtersCollapsed = !filtersCollapsed;
+            }}
+          >
+            <span class="toggle-chevron" class:is-collapsed={filtersCollapsed} aria-hidden="true"
+              >‹</span
+            >
+            <span>{filtersCollapsed ? 'Show filters' : 'Hide filters'}</span>
+            {#if activeFilterCount > 0}
+              <span class="toggle-count">({activeFilterCount})</span>
+            {/if}
+          </button>
+
+          {#each activeFilterChips as chip (chip.id)}
+            <button
+              type="button"
+              class="applied-filter-tag"
+              aria-label="Remove {chip.key} {chip.value} filter"
+              onclick={() => updateFilters(chip.clearPatch)}
+            >
+              <span class="tag-key">{chip.key}:</span>
+              <span class="tag-val">{chip.value}</span>
+              <span class="tag-close" aria-hidden="true">×</span>
+            </button>
+          {/each}
+        </div>
+
+        <div class="status-message" role="status" aria-live="polite">
+          {#if searchClient.stage === 'loading_manifest' || searchClient.stage === 'idle'}
+            <span>Hydrating local okf-search-wasm shards…</span>
+          {:else if searchClient.stage === 'error'}
+            <span class="tone-danger">✕ Search index failed to hydrate: {searchClient.workerError}</span>
+          {:else if searching}
+            <span>Searching local index…</span>
+          {:else if searchError !== null}
+            <span class="tone-danger">✕ {searchError}</span>
+          {:else if totalMatches !== null}
+            <span>{formatCountPrecision(totalMatches, items.length)}</span>
+            {#if searchClient.stage === 'meta_ready'}
+              <span class="stage-note">▲ Stage 1 metadata results — refining when body regions finish</span>
+            {/if}
+          {:else}
+            <span>Enter a query or pick a collection filter to explore the Tier 3/4 corpus.</span>
           {/if}
-        {:else}
-          <span>Enter a query or pick a collection filter to explore the Tier 3/4 corpus.</span>
-        {/if}
+        </div>
       </div>
 
       {#if truncations.length > 0}
@@ -331,29 +441,34 @@
 
   .workspace-grid {
     display: grid;
-    grid-template-columns: 260px minmax(0, 1fr) 292px;
-    gap: 20px;
+    grid-template-columns: 280px minmax(0, 1fr) 312px;
+    row-gap: 20px;
+    column-gap: 0;
     align-items: start;
+    transition: grid-template-columns 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .workspace-grid.filters-collapsed {
+    grid-template-columns: 0px minmax(0, 1fr) 312px;
   }
 
   .mascot-rail {
     position: sticky;
     top: calc(var(--header-height) + 16px);
+    padding-left: 20px;
     min-width: 0;
   }
 
   .mascot-card {
     background-color: var(--surface-banner);
     border: 1px solid var(--border-subtle);
-    border-top: 2px solid var(--accent-primary);
     border-radius: var(--radius-sm);
     overflow: hidden;
   }
 
   .mascot-meta {
     margin: 0;
-    padding: 10px 14px;
-    border-top: 1px solid var(--border-subtle);
+    padding: 12px 14px;
     background-color: var(--surface-panel);
     font-family: var(--font-mono);
     font-size: 0.75rem;
@@ -374,16 +489,110 @@
 
   .status-strip {
     display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 2px 18px;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    color: var(--ink-secondary);
+  }
+
+  .filter-controls-row {
+    display: flex;
     flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 8px 16px;
-    padding: 10px 14px;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .status-message {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    min-width: 0;
+  }
+
+  .filters-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 30px;
+    padding: 2px 10px;
+    background-color: transparent;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    color: var(--ink-secondary);
+    cursor: pointer;
+    transition:
+      background-color 120ms ease-out,
+      border-color 120ms ease-out,
+      color 120ms ease-out;
+  }
+
+  .filters-toggle:hover {
+    background-color: var(--surface-panel);
+    border-color: var(--border-strong);
+    color: var(--ink-primary);
+  }
+
+  .toggle-chevron {
+    display: inline-block;
+    font-size: 0.95rem;
+    line-height: 1;
+    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .toggle-chevron.is-collapsed {
+    transform: rotate(180deg);
+  }
+
+  .toggle-count {
+    color: var(--accent-primary);
+  }
+
+  .applied-filter-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 30px;
+    padding: 2px 8px 2px 10px;
     background-color: var(--surface-panel);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
     font-family: var(--font-mono);
-    font-size: 0.8rem;
-    color: var(--ink-secondary);
+    font-size: 0.75rem;
+    color: var(--ink-primary);
+    cursor: pointer;
+    transition:
+      background-color 120ms ease-out,
+      border-color 120ms ease-out,
+      color 120ms ease-out;
+  }
+
+  .applied-filter-tag:hover {
+    background-color: var(--surface-hover);
+    border-color: var(--border-strong);
+  }
+
+  .tag-key {
+    color: var(--ink-muted);
+  }
+
+  .tag-val {
+    color: var(--ink-primary);
+  }
+
+  .tag-close {
+    margin-left: 2px;
+    font-size: 0.9rem;
+    line-height: 1;
+    color: var(--ink-muted);
+  }
+
+  .applied-filter-tag:hover .tag-close {
+    color: var(--accent-bright);
   }
 
   .stage-note {
@@ -401,7 +610,6 @@
     padding: 10px 14px;
     background-color: var(--surface-banner);
     border: 1px solid var(--border-subtle);
-    border-left: 3px solid var(--status-warning);
     border-radius: var(--radius-sm);
     font-family: var(--font-mono);
     font-size: 0.78rem;
@@ -440,19 +648,29 @@
 
   @media (max-width: 1199px) {
     .workspace-grid {
-      grid-template-columns: 240px minmax(0, 1fr);
+      grid-template-columns: 260px minmax(0, 1fr);
+    }
+
+    .workspace-grid.filters-collapsed {
+      grid-template-columns: 0px minmax(0, 1fr);
     }
 
     .mascot-rail {
       position: static;
       grid-column: 1 / -1;
+      padding-left: 0;
       max-width: 340px;
     }
   }
 
   @media (max-width: 767px) {
-    .workspace-grid {
+    .workspace-grid,
+    .workspace-grid.filters-collapsed {
       grid-template-columns: 1fr;
+    }
+
+    .filters-toggle {
+      display: none;
     }
 
     .mascot-rail {
