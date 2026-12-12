@@ -43,6 +43,12 @@ const INFERENCE_GPU_MEM_GIB_PER_VCPU_24G = 4.0;
 export const INFERENCE_GPU_EPHEMERAL_MIB = 32_768;
 export const INFERENCE_GPU_TIMEOUT_SECONDS = 900;
 export const INFERENCE_GPU_MAX_CONCURRENCY_PER_ENV = 1;
+export const INFERENCE_LOGS_IPV6_REGION = 'us-east-1';
+// Block in https://ip-ranges.amazonaws.com/ip-ranges.json (region us-east-1, services AMAZON and EC2)
+// that holds logs.us-east-1.api.aws. Other dual-stack endpoints, such as lambda.us-east-1.api.aws, sit
+// in other blocks. Allowing only this block, not every us-east-1 range, stays within the default quota
+// of 60 rules per security group.
+export const INFERENCE_LOGS_IPV6_CIDR = '2600:1f70:8000::/39';
 const INFERENCE_GPU_MIN_ENVS = 0;
 const INFERENCE_GPU_MAX_ENVS = 1;
 const INFERENCE_GPU_MAX_VCPU = 12;
