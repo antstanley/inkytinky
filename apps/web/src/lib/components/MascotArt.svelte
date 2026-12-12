@@ -7,16 +7,105 @@
     variant?: 'hero' | 'compact';
     caption?: string;
     scrollDissipate?: boolean;
+    twinkleCartridges?: boolean;
   }
 
-  let { art, alt, variant = 'hero', caption, scrollDissipate = false }: Props = $props();
+  let {
+    art,
+    alt,
+    variant = 'hero',
+    caption,
+    scrollDissipate = false,
+    twinkleCartridges = false,
+  }: Props = $props();
 
   let stageEl: HTMLDivElement | null = $state(null);
+  let isFullyVisible = $state(false);
 
   function hash01(seed: number): number {
     const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
     return x - Math.floor(x);
   }
+
+  function parseHexRgb(hex: string): [number, number, number] | null {
+    if (hex.length !== 7 || !hex.startsWith('#')) {
+      return null;
+    }
+    const n = Number.parseInt(hex.slice(1), 16);
+    if (Number.isNaN(n)) {
+      return null;
+    }
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function isCartridgeGlyph(rowIdx: number, colIdx: number, color: string | null): boolean {
+    if (color === null) {
+      return false;
+    }
+    const rgb = parseHexRgb(color);
+    if (rgb === null) {
+      return false;
+    }
+    const [r, g, b] = rgb;
+
+    // Cranial-compartment cyan memory cartridge only
+    if (rowIdx >= 13 && rowIdx <= 19 && colIdx >= 68 && colIdx <= 77) {
+      return g >= 120 && b >= 136 && g - r >= 70;
+    }
+    return false;
+  }
+
+  interface RenderSegment {
+    text: string;
+    color: string | null;
+    twinkle: boolean;
+    dur: string;
+    delay: string;
+  }
+
+  let heroRows = $derived.by((): RenderSegment[][] => {
+    return art.data_rows.map((row, rowIdx) => {
+      const segments: RenderSegment[] = [];
+      let col = 0;
+      for (const run of row) {
+        const text = run[0];
+        const color = run[1];
+        if (!twinkleCartridges || color === null) {
+          segments.push({ text, color, twinkle: false, dur: '', delay: '' });
+          col += text.length;
+          continue;
+        }
+        let plainBuf = '';
+        for (let i = 0; i < text.length; i++) {
+          const colIdx = col + i;
+          const ch = text[i] ?? '';
+          if (isCartridgeGlyph(rowIdx, colIdx, color)) {
+            if (plainBuf.length > 0) {
+              segments.push({ text: plainBuf, color, twinkle: false, dur: '', delay: '' });
+              plainBuf = '';
+            }
+            const seed = rowIdx * 131 + colIdx * 17 + 1;
+            const dur = 2.1 + hash01(seed) * 2.3;
+            const delay = -(hash01(seed * 3 + 7) * dur);
+            segments.push({
+              text: ch,
+              color,
+              twinkle: true,
+              dur: `${dur.toFixed(2)}s`,
+              delay: `${delay.toFixed(2)}s`,
+            });
+          } else {
+            plainBuf += ch;
+          }
+        }
+        if (plainBuf.length > 0) {
+          segments.push({ text: plainBuf, color, twinkle: false, dur: '', delay: '' });
+        }
+        col += text.length;
+      }
+      return segments;
+    });
+  });
 
   interface RowMotion {
     delay: string;
@@ -48,23 +137,34 @@
   });
 
   $effect(() => {
-    if (!scrollDissipate || stageEl === null) {
+    if ((!scrollDissipate && !twinkleCartridges) || stageEl === null) {
+      isFullyVisible = false;
       return;
     }
 
     const el = stageEl;
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     let rafId = 0;
+    let inFullView = true;
 
     const update = (): void => {
       rafId = 0;
       if (reducedMotion.matches) {
-        el.style.setProperty('--scroll-p', '0');
+        if (scrollDissipate) {
+          el.style.setProperty('--scroll-p', '0');
+        }
+        isFullyVisible = false;
         return;
       }
-      const maxScroll = Math.max(312, el.offsetHeight * 0.8);
-      const p = Math.min(1, Math.max(0, window.scrollY / maxScroll));
-      el.style.setProperty('--scroll-p', p.toFixed(4));
+
+      if (scrollDissipate) {
+        const maxScroll = Math.max(312, el.offsetHeight * 0.8);
+        const p = Math.min(1, Math.max(0, window.scrollY / maxScroll));
+        el.style.setProperty('--scroll-p', p.toFixed(4));
+        isFullyVisible = twinkleCartridges && inFullView && p < 0.01;
+      } else {
+        isFullyVisible = twinkleCartridges && inFullView;
+      }
     };
 
     const scheduleUpdate = (): void => {
@@ -72,6 +172,21 @@
         rafId = window.requestAnimationFrame(update);
       }
     };
+
+    let observer: IntersectionObserver | null = null;
+    if (twinkleCartridges && typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (entry !== undefined) {
+            inFullView = entry.intersectionRatio >= 0.9;
+            scheduleUpdate();
+          }
+        },
+        { threshold: [0, 0.9, 0.98, 1] },
+      );
+      observer.observe(el);
+    }
 
     update();
     window.addEventListener('scroll', scheduleUpdate, { passive: true });
@@ -82,6 +197,7 @@
       if (rafId !== 0) {
         window.cancelAnimationFrame(rafId);
       }
+      observer?.disconnect();
       window.removeEventListener('scroll', scheduleUpdate);
       window.removeEventListener('resize', scheduleUpdate);
       reducedMotion.removeEventListener('change', scheduleUpdate);
@@ -94,23 +210,29 @@
   bind:this={stageEl}
   class="mascot-stage variant-{variant}"
   class:scroll-dissipate={scrollDissipate}
+  class:twinkle-active={twinkleCartridges && isFullyVisible}
 >
   <span class="corner tl" aria-hidden="true">┌</span>
   <span class="corner tr" aria-hidden="true">┐</span>
   <span class="corner bl" aria-hidden="true">└</span>
   <span class="corner br" aria-hidden="true">┘</span>
 
-  {#if scrollDissipate}
+  {#if scrollDissipate || twinkleCartridges}
     <pre
       class="ascii-art"
       role="img"
       aria-label={alt}
-    >{#each art.data_rows as row, rowIdx (rowIdx)}{@const m = rowMotions[rowIdx] ?? { delay: '0', span: '1', dir: 1, drift: '120', lift: '0' }}<span
+    >{#each heroRows as segments, rowIdx (rowIdx)}{@const m = rowMotions[rowIdx] ?? { delay: '0', span: '1', dir: 1, drift: '120', lift: '0' }}<span
           class="ascii-row"
-          style="--row-delay:{m.delay};--row-span:{m.span};--row-dir:{m.dir};--row-drift:{m.drift};--row-lift:{m.lift};"
-        >{#each row as run, runIdx (runIdx)}{#if run[1] !== null}<span style="color: {run[1]}"
-              >{run[0]}</span
-            >{:else}{run[0]}{/if}{/each}</span
+          style={scrollDissipate
+            ? `--row-delay:${m.delay};--row-span:${m.span};--row-dir:${m.dir};--row-drift:${m.drift};--row-lift:${m.lift};`
+            : undefined}
+        >{#each segments as seg, segIdx (segIdx)}{#if seg.twinkle}<span
+              class="cartridge-glyph"
+              style="color:{seg.color};--tw-dur:{seg.dur};--tw-delay:{seg.delay};"
+              >{seg.text}</span
+            >{:else if seg.color !== null}<span style="color: {seg.color}">{seg.text}</span
+            >{:else}{seg.text}{/if}{/each}</span
       >{/each}</pre>
   {:else}
     <pre
@@ -191,8 +313,11 @@
     opacity: calc(1 - min(1, var(--scroll-p, 0) * 1.4));
   }
 
-  .scroll-dissipate .ascii-row {
+  .ascii-row {
     display: block;
+  }
+
+  .scroll-dissipate .ascii-row {
     --rp: clamp(0, calc((var(--scroll-p, 0) - var(--row-delay)) / var(--row-span)), 1);
     --e: calc(var(--rp) * var(--rp));
     transform: translate3d(
@@ -206,6 +331,36 @@
     will-change: transform, opacity;
   }
 
+  .twinkle-active .cartridge-glyph {
+    animation: cartridge-twinkle var(--tw-dur, 3s) ease-in-out var(--tw-delay, 0s) infinite;
+  }
+
+  @keyframes cartridge-twinkle {
+    0%,
+    100% {
+      opacity: 1;
+      filter: brightness(1);
+      text-shadow: none;
+    }
+    38% {
+      opacity: 0.72;
+      filter: brightness(0.86);
+      text-shadow: none;
+    }
+    54% {
+      opacity: 1;
+      filter: brightness(1.7);
+      text-shadow:
+        0 0 6px currentColor,
+        0 0 13px currentColor;
+    }
+    64% {
+      opacity: 0.92;
+      filter: brightness(1.1);
+      text-shadow: 0 0 3px currentColor;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .scroll-dissipate .ascii-row {
       transform: none;
@@ -215,6 +370,10 @@
 
     .scroll-dissipate .corner {
       opacity: 1;
+    }
+
+    .twinkle-active .cartridge-glyph {
+      animation: none;
     }
   }
 

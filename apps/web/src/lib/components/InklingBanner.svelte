@@ -29,7 +29,13 @@
 
 <section class="inkling-banner" aria-labelledby="hero-title">
   <div class="art-stage">
-    <MascotArt art={BANNER_L2A} alt={BANNER_L2A_ALT} variant="hero" scrollDissipate />
+    <MascotArt
+      art={BANNER_L2A}
+      alt={BANNER_L2A_ALT}
+      variant="hero"
+      scrollDissipate
+      twinkleCartridges
+    />
   </div>
 
   <div class="copy-col">
