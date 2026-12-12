@@ -332,6 +332,19 @@ const ArchitectureCountSchema = v.strictObject({
   count: v.pipe(v.number(), v.integer(), v.minValue(0)),
 });
 
+/** Cartridge loading strategy inside `inky-lambda-gpu-prod`. */
+const InferenceCartridgeModeSchema = v.picklist(['pool', 'monolithic', 'none']);
+
+/** Optional aggregate GPU inference telemetry attached to an assessment run. */
+const AssessmentInferenceTelemetrySchema = v.strictObject({
+  cartridge_mode: InferenceCartridgeModeSchema,
+  routed_chunks: v.pipe(v.array(NonEmptyStringSchema), v.maxLength(8)),
+  total_turns: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  avg_ttft_ms: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  avg_decode_tok_s_x100: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  peak_active_vram_mib: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+});
+
 /** Audit record for one verification or assessment run. */
 const AssessmentRunSummarySchema = v.strictObject({
   run_id: NonEmptyStringSchema,
@@ -344,6 +357,7 @@ const AssessmentRunSummarySchema = v.strictObject({
   message: v.optional(NonEmptyStringSchema),
   started_at: TimestampSchema,
   completed_at: v.optional(TimestampSchema),
+  inference_telemetry: v.optional(AssessmentInferenceTelemetrySchema),
 });
 
 /** Response payload for `GET /api/v1/projects`. */

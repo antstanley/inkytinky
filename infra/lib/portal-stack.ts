@@ -5,6 +5,7 @@ import { CdnConstruct } from './cdn-construct.js';
 import { ComputeConstruct } from './compute-construct.js';
 import type { PortalStackConfig } from './config.js';
 import { IndexingConstruct } from './indexing-construct.js';
+import { InferenceConstruct } from './inference-construct.js';
 import { ProjectsConstruct } from './projects-construct.js';
 import { StorageConstruct } from './storage-construct.js';
 
@@ -18,6 +19,7 @@ export interface PortalStackProps extends StackProps {
  */
 export class PortalStack extends Stack {
   public readonly storage: StorageConstruct;
+  public readonly inference?: InferenceConstruct;
   public readonly projects: ProjectsConstruct;
   public readonly compute: ComputeConstruct;
   public readonly indexing: IndexingConstruct;
@@ -31,9 +33,17 @@ export class PortalStack extends Stack {
       envName: config.envName,
     });
 
+    if (config.enableGpuInference) {
+      this.inference = new InferenceConstruct(this, 'Inference', { config });
+    }
+
+    const inferenceLambdaArn =
+      this.inference?.publishedFunctionArn ?? config.sharedInferenceLambdaArn;
+
     this.projects = new ProjectsConstruct(this, 'Projects', {
       config,
       corpusDataBucket: this.storage.corpusDataBucket,
+      ...(inferenceLambdaArn !== undefined ? { inferenceLambdaArn } : {}),
     });
 
     this.compute = new ComputeConstruct(this, 'Compute', {
@@ -108,5 +118,17 @@ export class PortalStack extends Stack {
       value: this.projects.watcherLambda.functionName,
       description: 'Stage-3 daily project refresh watcher Lambda name',
     });
+
+    if (this.inference !== undefined) {
+      new CfnOutput(this, 'InferenceFunctionArn', {
+        value: this.inference.publishedFunctionArn,
+        description:
+          'Published ARN ($LATEST.PUBLISHED) of the private scale-to-zero GPU inference Lambda',
+      });
+      new CfnOutput(this, 'InferenceCapacityProviderArn', {
+        value: this.inference.capacityProviderArn,
+        description: 'AWS Lambda Managed Instances GPU Capacity Provider ARN',
+      });
+    }
   }
 }

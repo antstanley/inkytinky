@@ -188,20 +188,24 @@ pub const PROJECT_VERIFY_TIMEOUT_SECONDS: u64 = 30;
 /// Provisioned arm64 RAM in MiB for `project-verifier-lambda`.
 pub const PROJECT_VERIFY_MEMORY_MIB: u32 = 512;
 
-/// Lambda timeout in seconds for Stage-2 `project-assessor-lambda` container microVM (15 min).
+/// Lambda timeout in seconds for Stage-2 `project-assessor-lambda` container microVM (15 min AWS on-demand cap).
 pub const PROJECT_ASSESS_TIMEOUT_SECONDS: u64 = 900;
 
-/// `DynamoDB` in-flight assessment deduplication lease duration in seconds (`> ASSESS_TIMEOUT`).
-pub const PROJECT_ASSESS_LEASE_SECONDS: u64 = 1_200;
+/// `DynamoDB` in-flight assessment deduplication lease duration in seconds (`> 1_080 s` SQS visibility and `> 900 s` Lambda timeout).
+pub const PROJECT_ASSESS_LEASE_SECONDS: u64 = 1_800;
 
-/// Provisioned arm64 RAM in MiB for `project-assessor-lambda`.
-pub const PROJECT_ASSESS_MEMORY_MIB: u32 = 3_072;
+/// Provisioned arm64 RAM in MiB for `project-assessor-lambda` (account ceiling `3_008 MiB`).
+pub const PROJECT_ASSESS_MEMORY_MIB: u32 = 3_008;
 
 /// Ephemeral `/tmp` storage in MiB for shallow git clone and `nanus` workspace.
 pub const PROJECT_ASSESS_EPHEMERAL_STORAGE_MIB: u32 = 4_096;
 
-/// SQS FIFO ESM `maxConcurrency` cap bounding concurrent Stage-2 LLM microVMs.
-pub const PROJECT_ASSESS_MAX_CONCURRENCY: u32 = 3;
+/// Effective maximum concurrent Stage-2 LLM microVMs (1:1 with single GPU env), enforced via
+/// SQS FIFO single constant `MessageGroupId = "project-assess"` + `batchSize = 1` (ESM floor `2`).
+pub const PROJECT_ASSESS_MAX_CONCURRENCY: u32 = 1;
+
+/// Maximum routed cartridge chunk identifiers stored in `AssessmentInferenceTelemetry.routed_chunks`.
+pub const INFERENCE_ROUTED_CHUNKS_MAX: usize = 8;
 
 /// Maximum tracked projects enqueued per daily watcher sweep.
 pub const PROJECT_WATCHER_SWEEP_MAX: usize = 500;
@@ -233,5 +237,6 @@ const _: () = {
     assert!(PROJECT_SUBMIT_GLOBAL_HOURLY_DEFAULT <= PROJECT_SUBMIT_GLOBAL_HOURLY_MAX);
     assert!(PROJECT_SUBMIT_CLIENT_DAILY_DEFAULT <= PROJECT_SUBMIT_CLIENT_DAILY_MAX);
     assert!(PROJECT_ASSESS_LEASE_SECONDS > PROJECT_ASSESS_TIMEOUT_SECONDS);
+    assert!(PROJECT_ASSESS_MAX_CONCURRENCY == 1);
     assert!(PROJECT_WATCHER_DELAY_SECONDS_MAX <= 900);
 };

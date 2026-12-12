@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { getProjectMatrix, submitProject } from '#lib/api/client.ts';
+import { getProject, getProjectMatrix, submitProject } from '#lib/api/client.ts';
 import { parseClientRepoUrl } from '#lib/projects/url.ts';
 
 describe('parseClientRepoUrl', () => {
@@ -149,5 +149,106 @@ describe('Projects API client validation', () => {
       );
     const unsafeRes = await getProjectMatrix([], { fetch: unsafeFetch });
     expect(unsafeRes.ok).toBe(false);
+  });
+
+  it('validates ProjectDetailResponse runs with integer GPU inference_telemetry', async () => {
+    const baseProject = {
+      slug: 'github-antstanley-inky-lambda',
+      display_name: 'inky-lambda',
+      summary: 'Hand-fused Rust and CUDA engine.',
+      forge: 'github',
+      canonical_repo_url: 'https://github.com/antstanley/inky-lambda',
+      clone_url: 'https://github.com/antstanley/inky-lambda.git',
+      default_branch: 'main',
+      status: 'ready',
+      architectures: ['cuda'],
+      techniques: ['kv-cartridges'],
+      features: [],
+      methods: [],
+      research_refs: [],
+      assessment_count: 1,
+      submitted_at: '2026-12-10T10:00:00Z',
+      updated_at: '2026-12-12T09:05:00Z',
+    };
+
+    const okFetch: typeof globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          project: baseProject,
+          recent_runs: [
+            {
+              run_id: 'run-gpu-1',
+              slug: 'github-antstanley-inky-lambda',
+              trigger: 'submission',
+              status: 'ready',
+              started_at: '2026-12-12T09:00:00Z',
+              completed_at: '2026-12-12T09:04:12Z',
+              inference_telemetry: {
+                cartridge_mode: 'pool',
+                routed_chunks: ['core_curated', 'chunk_042'],
+                total_turns: 9,
+                avg_ttft_ms: 192,
+                avg_decode_tok_s_x100: 8440,
+                peak_active_vram_mib: 455,
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+
+    const okRes = await getProject('github-antstanley-inky-lambda', { fetch: okFetch });
+    expect(okRes.ok).toBe(true);
+    if (okRes.ok) {
+      expect(okRes.value.recent_runs[0]?.inference_telemetry?.cartridge_mode).toBe('pool');
+      expect(okRes.value.recent_runs[0]?.inference_telemetry?.avg_decode_tok_s_x100).toBe(8440);
+    }
+
+    // Reject fractional floats, total_turns < 1, > 8 routed_chunks, or unknown fields on inference_telemetry.
+    const invalidTelemetries = [
+      {
+        cartridge_mode: 'pool',
+        routed_chunks: [],
+        total_turns: 1,
+        avg_decode_tok_s_x100: 84.4,
+      },
+      {
+        cartridge_mode: 'pool',
+        routed_chunks: [],
+        total_turns: 0,
+      },
+      {
+        cartridge_mode: 'pool',
+        routed_chunks: ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'c9'],
+        total_turns: 1,
+      },
+      {
+        cartridge_mode: 'pool',
+        routed_chunks: [],
+        total_turns: 1,
+        unexpected_field: true,
+      },
+    ];
+    for (const badTelemetry of invalidTelemetries) {
+      const badFetch: typeof globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({
+            project: baseProject,
+            recent_runs: [
+              {
+                run_id: 'run-gpu-bad',
+                slug: 'github-antstanley-inky-lambda',
+                trigger: 'submission',
+                status: 'ready',
+                started_at: '2026-12-12T09:00:00Z',
+                inference_telemetry: badTelemetry,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      const badRes = await getProject('github-antstanley-inky-lambda', { fetch: badFetch });
+      expect(badRes.ok).toBe(false);
+    }
   });
 });
