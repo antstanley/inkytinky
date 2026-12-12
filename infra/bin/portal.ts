@@ -1,6 +1,8 @@
 import { App } from 'aws-cdk-lib';
 
 import { parsePortalStackConfig } from '../lib/config.js';
+import { InferenceGpuStack } from '../lib/inference-gpu-stack.js';
+import { InferenceNetworkStack } from '../lib/inference-network-stack.js';
 import { PortalStack } from '../lib/portal-stack.js';
 
 // Non-secret synth placeholder public key used only when offline `cdk synth` runs without context.
@@ -194,8 +196,30 @@ const account =
 const region =
   resolveParam('region', 'AWS_REGION') ?? nonEmptyString(process.env['CDK_DEFAULT_REGION']);
 
+const stackEnv = account !== undefined && region !== undefined ? { env: { account, region } } : {};
+
+if (config.enableGpuInference) {
+  const networkStack = new InferenceNetworkStack(
+    app,
+    `InklingInferenceNetworkStack-${config.envName}`,
+    {
+      config,
+      ...stackEnv,
+      description:
+        'Durable dual-stack VPC, S3 Gateway Endpoint, IPv6 logs egress, and IAM roles for GPU inference',
+    },
+  );
+  new InferenceGpuStack(app, `InklingInferenceGpuStack-${config.envName}`, {
+    config,
+    network: networkStack,
+    ...stackEnv,
+    description:
+      'AWS Lambda Managed Instances (GPU) CapacityProvider and Inkling 2 Mini inference function',
+  });
+}
+
 new PortalStack(app, `InklingPortalStack-${config.envName}`, {
   config,
-  ...(account !== undefined && region !== undefined ? { env: { account, region } } : {}),
+  ...stackEnv,
   description: 'Two-tier Inkling Research Portal (CloudFront + S3 OAC + Rust Lambdas + SQS FIFO)',
 });

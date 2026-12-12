@@ -7,6 +7,8 @@ import { Match, Template } from 'aws-cdk-lib/assertions';
 import { describe, expect, it } from 'vite-plus/test';
 
 import { parsePortalStackConfig } from '../lib/config.js';
+import { InferenceGpuStack } from '../lib/inference-gpu-stack.js';
+import { InferenceNetworkStack } from '../lib/inference-network-stack.js';
 import { PortalStack } from '../lib/portal-stack.js';
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
@@ -571,7 +573,7 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
     originVerifyHeaderValue: 'test-origin-verify-header-value',
   };
 
-  it('provisions native L2 GPU CapacityProvider, IPv4-isolated VPC, S3 Gateway Endpoint, and read-only IAM in prod', () => {
+  it('splits GPU VPC network, EC2/LMI compute, and PortalStack into independent stacks in prod', () => {
     const app = new App();
     const config = parsePortalStackConfig({
       ...baseConfig,
@@ -585,29 +587,42 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
     expect(config.inferenceMemoryGibPerVcpu).toBe(8.0);
     expect(config.nanusBaseUrl).toBeUndefined();
 
-    const stack = new PortalStack(app, 'GpuProdPortalStack', {
+    const env = { account: '977033859625', region: 'us-east-1' };
+    const netStack = new InferenceNetworkStack(app, 'GpuProdNetworkStack', { config, env });
+    const gpuStack = new InferenceGpuStack(app, 'GpuProdComputeStack', {
       config,
-      env: { account: '977033859625', region: 'us-east-1' },
+      network: netStack,
+      env,
     });
-    const t = Template.fromStack(stack);
+    const portalStack = new PortalStack(app, 'GpuProdPortalStack', { config, env });
 
-    // Zero Custom Resource Lambdas, zero IGWs, zero NAT Gateways, zero Function URLs.
-    t.resourceCountIs('AWS::CloudFormation::CustomResource', 0);
-    t.resourceCountIs('AWS::EC2::InternetGateway', 0);
-    t.resourceCountIs('AWS::EC2::NatGateway', 0);
-    t.resourceCountIs('AWS::Lambda::Url', 0);
+    const net = Template.fromStack(netStack);
+    const gpu = Template.fromStack(gpuStack);
+    const t = Template.fromStack(portalStack);
 
-    // Dedicated 10.78.0.0/16 VPC + S3 Gateway Endpoint + zero-inbound SG.
-    t.hasResourceProperties('AWS::EC2::VPC', {
+    // Zero Custom Resource Lambdas, zero IGWs, zero NAT Gateways, zero Function URLs across all stacks.
+    for (const tmpl of [net, gpu, t]) {
+      tmpl.resourceCountIs('AWS::CloudFormation::CustomResource', 0);
+      tmpl.resourceCountIs('AWS::EC2::InternetGateway', 0);
+      tmpl.resourceCountIs('AWS::EC2::NatGateway', 0);
+      tmpl.resourceCountIs('AWS::Lambda::Url', 0);
+    }
+
+    // PortalStack stays 100% decoupled from EC2 VPC and CapacityProvider capacity.
+    t.resourceCountIs('AWS::EC2::VPC', 0);
+    t.resourceCountIs('AWS::Lambda::CapacityProvider', 0);
+
+    // InferenceNetworkStack owns dedicated 10.78.0.0/16 4-AZ VPC + S3 Gateway Endpoint + zero-inbound SG.
+    net.hasResourceProperties('AWS::EC2::VPC', {
       CidrBlock: '10.78.0.0/16',
     });
-    t.resourceCountIs('AWS::EC2::VPCEndpoint', 1);
-    t.hasResourceProperties('AWS::EC2::VPCEndpoint', {
+    net.resourceCountIs('AWS::EC2::VPCEndpoint', 1);
+    net.hasResourceProperties('AWS::EC2::VPCEndpoint', {
       VpcEndpointType: 'Gateway',
     });
     // Function logs leave over IPv6 on 443 to the AWS API block only: no default route in either family.
-    t.resourceCountIs('AWS::EC2::EgressOnlyInternetGateway', 1);
-    const routes = Object.values(t.findResources('AWS::EC2::Route'));
+    net.resourceCountIs('AWS::EC2::EgressOnlyInternetGateway', 1);
+    const routes = Object.values(net.findResources('AWS::EC2::Route'));
     expect(routes).toHaveLength(4);
     for (const route of routes) {
       const props = route.Properties as Record<string, unknown>;
@@ -615,15 +630,15 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
       expect(props['EgressOnlyInternetGatewayId']).toBeDefined();
       expect(props['DestinationCidrBlock']).toBeUndefined();
     }
-    const subnets = Object.values(t.findResources('AWS::EC2::Subnet'));
+    const subnets = Object.values(net.findResources('AWS::EC2::Subnet'));
     expect(subnets).toHaveLength(4);
     for (const subnet of subnets) {
       const props = subnet.Properties as Record<string, unknown>;
       expect(props['AssignIpv6AddressOnCreation']).toBe(true);
       expect(props['MapPublicIpOnLaunch']).toBe(false);
     }
-    t.resourceCountIs('AWS::EC2::SecurityGroupIngress', 0);
-    t.hasResourceProperties('AWS::EC2::SecurityGroup', {
+    net.resourceCountIs('AWS::EC2::SecurityGroupIngress', 0);
+    net.hasResourceProperties('AWS::EC2::SecurityGroup', {
       SecurityGroupEgress: [
         Match.objectLike({ CidrIp: '0.0.0.0/0', IpProtocol: '-1' }),
         Match.objectLike({
@@ -634,15 +649,38 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
         }),
       ],
     });
-    const sgs = t.findResources('AWS::EC2::SecurityGroup');
+    const sgs = net.findResources('AWS::EC2::SecurityGroup');
     for (const sg of Object.values(sgs)) {
       const props = sg.Properties as Record<string, unknown>;
       expect(props['SecurityGroupIngress']).toBeUndefined();
     }
 
-    // Native AWS::Lambda::CapacityProvider (x86_64, g6e.xlarge, MaxVCpuCount=12).
-    t.resourceCountIs('AWS::Lambda::CapacityProvider', 1);
-    t.hasResourceProperties('AWS::Lambda::CapacityProvider', {
+    // GPU execution role attaches both basic + VPC managed policies and exact-bucket read-only S3.
+    const netRoles = net.findResources('AWS::IAM::Role');
+    const gpuRoleEntry = Object.entries(netRoles).find(([id]) =>
+      id.includes('InferenceExecutionRole'),
+    );
+    expect(gpuRoleEntry).toBeDefined();
+    const gpuRoleJson = JSON.stringify(gpuRoleEntry?.[1]);
+    expect(gpuRoleJson).toContain('AWSLambdaBasicExecutionRole');
+    expect(gpuRoleJson).toContain('AWSLambdaVPCAccessExecutionRole');
+
+    const netPolicies = net.findResources('AWS::IAM::Policy');
+    const gpuPolicyEntry = Object.entries(netPolicies).find(([id]) =>
+      id.includes('InferenceExecutionRole'),
+    );
+    expect(gpuPolicyEntry).toBeDefined();
+    const gpuPolicyJson = JSON.stringify(gpuPolicyEntry?.[1]);
+    expect(gpuPolicyJson).toContain('arn:aws:s3:::inky-lambda-models-977033859625-us-east-1');
+    expect(gpuPolicyJson).toContain('s3:GetObject');
+    expect(gpuPolicyJson).toContain('s3:ListBucket');
+    expect(gpuPolicyJson).not.toContain('s3:PutObject');
+    expect(gpuPolicyJson).not.toContain('s3:DeleteObject');
+    expect(gpuPolicyJson).not.toContain('inky-lambda-models-*');
+
+    // InferenceGpuStack owns native AWS::Lambda::CapacityProvider + GPU DockerImageFunction.
+    gpu.resourceCountIs('AWS::Lambda::CapacityProvider', 1);
+    gpu.hasResourceProperties('AWS::Lambda::CapacityProvider', {
       CapacityProviderName: 'inky-lambda-gpu-cp-prod',
       InstanceRequirements: {
         Architectures: ['x86_64'],
@@ -653,9 +691,7 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
         ScalingMode: 'Auto',
       },
     });
-
-    // Native GPU Lambda function with AcceleratorConfig, CapacityProviderConfig, FunctionScalingConfig.
-    t.hasResourceProperties('AWS::Lambda::Function', {
+    gpu.hasResourceProperties('AWS::Lambda::Function', {
       FunctionName: 'inky-lambda-gpu-prod',
       PackageType: 'Image',
       Architectures: ['x86_64'],
@@ -691,29 +727,10 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
         }),
       },
     });
-
-    // GPU execution role attaches both basic + VPC managed policies and exact-bucket read-only S3.
-    const roles = t.findResources('AWS::IAM::Role');
-    const gpuRoleEntry = Object.entries(roles).find(([id]) =>
-      id.includes('InferenceExecutionRole'),
-    );
-    expect(gpuRoleEntry).toBeDefined();
-    const gpuRoleJson = JSON.stringify(gpuRoleEntry?.[1]);
-    expect(gpuRoleJson).toContain('AWSLambdaBasicExecutionRole');
-    expect(gpuRoleJson).toContain('AWSLambdaVPCAccessExecutionRole');
+    gpu.hasOutput('InferenceFunctionArn', { Value: Match.anyValue() });
+    gpu.hasOutput('InferenceCapacityProviderArn', { Value: Match.anyValue() });
 
     const policies = t.findResources('AWS::IAM::Policy');
-    const gpuPolicyEntry = Object.entries(policies).find(([id]) =>
-      id.includes('InferenceExecutionRole'),
-    );
-    expect(gpuPolicyEntry).toBeDefined();
-    const gpuPolicyJson = JSON.stringify(gpuPolicyEntry?.[1]);
-    expect(gpuPolicyJson).toContain('arn:aws:s3:::inky-lambda-models-977033859625-us-east-1');
-    expect(gpuPolicyJson).toContain('s3:GetObject');
-    expect(gpuPolicyJson).toContain('s3:ListBucket');
-    expect(gpuPolicyJson).not.toContain('s3:PutObject');
-    expect(gpuPolicyJson).not.toContain('s3:DeleteObject');
-    expect(gpuPolicyJson).not.toContain('inky-lambda-models-*');
 
     // Stage-2 assessor configured with 900s on-demand Lambda max timeout, 1080s SQS visibility,
     // 780s nanus timeout, lambda:InvokeFunction on $LATEST.PUBLISHED, and zero secretsmanager access.
@@ -756,10 +773,9 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
     expect(assessorPolicyJson).not.toContain('secretsmanager:GetSecretValue');
 
     t.hasOutput('InferenceFunctionArn', { Value: Match.anyValue() });
-    t.hasOutput('InferenceCapacityProviderArn', { Value: Match.anyValue() });
   });
 
-  it('rejects GPU inference outside the region its logs CIDR belongs to', () => {
+  it('rejects GPU inference network outside the region its logs CIDR belongs to', () => {
     const config = parsePortalStackConfig({
       ...baseConfig,
       envName: 'prod',
@@ -770,13 +786,13 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
     });
     expect(
       () =>
-        new PortalStack(new App(), 'WrongRegionStack', {
+        new InferenceNetworkStack(new App(), 'WrongRegionStack', {
           config,
           env: { account: '977033859625', region: 'eu-west-1' },
         }),
     ).toThrow(/supports only us-east-1/);
     // An environment-agnostic stack could be deployed to any region, so it is rejected too.
-    expect(() => new PortalStack(new App(), 'AgnosticRegionStack', { config })).toThrow(
+    expect(() => new InferenceNetworkStack(new App(), 'AgnosticRegionStack', { config })).toThrow(
       /needs an explicit stack env/,
     );
   });
@@ -831,10 +847,16 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
     });
     expect(digestConfig.inferenceMemoryMib).toBe(16_384);
     expect(digestConfig.inferenceMemoryGibPerVcpu).toBe(4.0);
+    const digestEnv = { account: '977033859625', region: 'us-east-1' };
+    const digestNet = new InferenceNetworkStack(digestApp, 'GpuMonoDigestNetStack', {
+      config: digestConfig,
+      env: digestEnv,
+    });
     const digestTemplate = Template.fromStack(
-      new PortalStack(digestApp, 'GpuMonoDigestStack', {
+      new InferenceGpuStack(digestApp, 'GpuMonoDigestStack', {
         config: digestConfig,
-        env: { account: '977033859625', region: 'us-east-1' },
+        network: digestNet,
+        env: digestEnv,
       }),
     );
     digestTemplate.hasResourceProperties('AWS::Lambda::Function', {

@@ -142,6 +142,10 @@ jobs:
           INFERENCE_MAX_ENVS: ${{ vars.INFERENCE_MAX_ENVS }}
           INFERENCE_MAX_VCPU: ${{ vars.INFERENCE_MAX_VCPU }}
         run: |
+          if [ "${ENABLE_GPU_INFERENCE:-false}" = "true" ]; then
+            pnpm --filter infra exec cdk deploy "InklingInferenceNetworkStack-${CDK_ENV_NAME}" \
+              --require-approval never
+          fi
           pnpm --filter infra exec cdk deploy "InklingPortalStack-${CDK_ENV_NAME}" \
             --require-approval never \
             --outputs-file cdk-outputs.json

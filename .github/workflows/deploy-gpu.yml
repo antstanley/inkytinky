@@ -1,0 +1,100 @@
+name: Deploy GPU inference
+
+# Independently deploys the GPU networking stack (if not yet up) and the EC2/LMI GPU compute stack
+# (`InklingInferenceGpuStack-prod`) without rebuilding Rust/Web assets or risking PortalStack rollbacks
+# during transient EC2 GPU capacity shortages.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: gpu-inference-deploy
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy-gpu:
+    name: Deploy GPU inference (production)
+    runs-on: ubuntu-24.04-arm
+    environment:
+      name: production
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6.5.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Configure AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Deploy GPU Network and LMI Compute stacks
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          CDK_ENV_NAME: ${{ vars.CDK_ENV_NAME }}
+          SIGNING_KEY_SECRET_ARN: ${{ secrets.SIGNING_KEY_SECRET_ARN }}
+          ORIGIN_VERIFY_SECRET_ARN: ${{ secrets.ORIGIN_VERIFY_SECRET_ARN }}
+          CLOUDFRONT_SIGNING_PUBLIC_KEY_PEM: ${{ vars.CLOUDFRONT_SIGNING_PUBLIC_KEY_PEM }}
+          SITE_DOMAIN: ${{ vars.SITE_DOMAIN }}
+          HOSTED_ZONE_ID: ${{ secrets.HOSTED_ZONE_ID }}
+          HOSTED_ZONE_NAME: ${{ vars.HOSTED_ZONE_NAME }}
+          NANUS_PROVIDER: ${{ vars.NANUS_PROVIDER }}
+          NANUS_MODEL: ${{ vars.NANUS_MODEL }}
+          NANUS_BASE_URL: ${{ vars.NANUS_BASE_URL }}
+          NANUS_CONTEXT_MODE: ${{ vars.NANUS_CONTEXT_MODE }}
+          NANUS_STREAM_USAGE: ${{ vars.NANUS_STREAM_USAGE }}
+          ENABLE_GPU_INFERENCE: ${{ vars.ENABLE_GPU_INFERENCE }}
+          INFERENCE_STREAMING: ${{ vars.INFERENCE_STREAMING }}
+          INFERENCE_IMAGE_URI: ${{ vars.INFERENCE_IMAGE_URI }}
+          INFERENCE_MODEL_BUCKET_NAME: ${{ vars.INFERENCE_MODEL_BUCKET_NAME }}
+          INFERENCE_MODEL_S3_KEY: ${{ vars.INFERENCE_MODEL_S3_KEY }}
+          INFERENCE_CARTRIDGE_MODE: ${{ vars.INFERENCE_CARTRIDGE_MODE }}
+          INFERENCE_POOL_S3_PREFIX: ${{ vars.INFERENCE_POOL_S3_PREFIX }}
+          INFERENCE_MONOLITHIC_IKV_KEY: ${{ vars.INFERENCE_MONOLITHIC_IKV_KEY }}
+          INFERENCE_INSTANCE_TYPES: ${{ vars.INFERENCE_INSTANCE_TYPES }}
+          INFERENCE_ACCELERATOR_GIB: ${{ vars.INFERENCE_ACCELERATOR_GIB }}
+          INFERENCE_MEMORY_MIB: ${{ vars.INFERENCE_MEMORY_MIB }}
+          INFERENCE_MEMORY_GIB_PER_VCPU: ${{ vars.INFERENCE_MEMORY_GIB_PER_VCPU }}
+          INFERENCE_HOST_PAGED: ${{ vars.INFERENCE_HOST_PAGED }}
+          INFERENCE_MIN_ENVS: ${{ vars.INFERENCE_MIN_ENVS }}
+          INFERENCE_MAX_ENVS: ${{ vars.INFERENCE_MAX_ENVS }}
+          INFERENCE_MAX_VCPU: ${{ vars.INFERENCE_MAX_VCPU }}
+        run: |
+          pnpm --filter infra exec cdk deploy \
+            "InklingInferenceNetworkStack-${CDK_ENV_NAME}" \
+            --require-approval never
+          pnpm --filter infra exec cdk deploy \
+            "InklingInferenceGpuStack-${CDK_ENV_NAME}" \
+            --require-approval never \
+            --outputs-file cdk-gpu-outputs.json
+
+      - name: Publish GPU deployment summary
+        env:
+          CDK_ENV_NAME: ${{ vars.CDK_ENV_NAME }}
+        run: |
+          python3 - "infra/cdk-gpu-outputs.json" "InklingInferenceGpuStack-${CDK_ENV_NAME}" <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, sys
+          with open(sys.argv[1], "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+          stack = data[sys.argv[2]]
+          print(f"### Deployed GPU Inference (`{sys.argv[2]}`)")
+          for k, v in stack.items():
+              print(f"- **{k}:** `{v}`")
+          PY
