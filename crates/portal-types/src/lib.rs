@@ -27,11 +27,11 @@ pub use path::{
     VersionHint,
 };
 pub use project::{
-    ArchitectureCount, AssessmentOutput, AssessmentRunSummary, AssessmentTrigger, GitCommitSha,
-    InklingRelevance, MatrixCell, MatrixDimension, MatrixDimensionKind, ProjectArchitecture,
-    ProjectAssessMessage, ProjectDetailResponse, ProjectForge, ProjectListResponse,
-    ProjectMatrixResponse, ProjectRecord, ProjectSlug, ProjectStatus, ProjectSummary,
-    ProjectTaxonomy, ProjectVerifyMessage, SubmitProjectRequest, SubmitProjectResponse,
-    TaxonomyKind, TaxonomyTerm,
+    ArchitectureCount, AssessmentInferenceTelemetry, AssessmentOutput, AssessmentRunSummary,
+    AssessmentTrigger, GitCommitSha, InferenceCartridgeMode, InklingRelevance, MatrixCell,
+    MatrixDimension, MatrixDimensionKind, ProjectArchitecture, ProjectAssessMessage,
+    ProjectDetailResponse, ProjectForge, ProjectListResponse, ProjectMatrixResponse, ProjectRecord,
+    ProjectSlug, ProjectStatus, ProjectSummary, ProjectTaxonomy, ProjectVerifyMessage,
+    SubmitProjectRequest, SubmitProjectResponse, TaxonomyKind, TaxonomyTerm,
 };
 pub use timestamp::Timestamp;

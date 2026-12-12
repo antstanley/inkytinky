@@ -402,6 +402,7 @@ impl ProjectStore for DynamoProjectStore {
     }
 
     async fn record_assessment_run(&self, run: &AssessmentRunSummary) -> Result<(), CoreError> {
+        validate_run_telemetry(run)?;
         let payload = serde_json::to_string(run).map_err(|err| CoreError::Internal {
             message: format!("failed serializing AssessmentRunSummary: {err}"),
         })?;
@@ -445,11 +446,7 @@ impl ProjectStore for DynamoProjectStore {
         let mut runs = Vec::new();
         for item in resp.items() {
             if let Some(AttributeValue::S(raw)) = item.get("payload_json") {
-                let parsed: AssessmentRunSummary =
-                    serde_json::from_str(raw).map_err(|err| CoreError::Internal {
-                        message: format!("corrupt AssessmentRunSummary in DynamoDB: {err}"),
-                    })?;
-                runs.push(parsed);
+                runs.push(decode_assessment_run(raw)?);
             }
         }
         Ok(runs)
@@ -554,6 +551,25 @@ fn encode_project_item(
     Ok(item)
 }
 
+/// Enforces the telemetry bounds serde cannot express, on both the write and read paths.
+fn validate_run_telemetry(run: &AssessmentRunSummary) -> Result<(), CoreError> {
+    let Some(telemetry) = &run.inference_telemetry else {
+        return Ok(());
+    };
+    telemetry.validate().map_err(|err| CoreError::Internal {
+        message: format!("invalid AssessmentRunSummary inference_telemetry: {err}"),
+    })
+}
+
+fn decode_assessment_run(raw: &str) -> Result<AssessmentRunSummary, CoreError> {
+    let run: AssessmentRunSummary =
+        serde_json::from_str(raw).map_err(|err| CoreError::Internal {
+            message: format!("corrupt AssessmentRunSummary in DynamoDB: {err}"),
+        })?;
+    validate_run_telemetry(&run)?;
+    Ok(run)
+}
+
 fn decode_project_item(item: &HashMap<String, AttributeValue>) -> Result<ProjectRecord, CoreError> {
     let Some(AttributeValue::S(raw)) = item.get("payload_json") else {
         return Err(CoreError::Internal {
@@ -573,4 +589,24 @@ fn decode_project_list(
         out.push(decode_project_item(item)?);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_json(total_turns: u32) -> String {
+        format!(
+            r#"{{"run_id":"run-1","slug":"org-repo","trigger":"submission","status":"ready",
+            "started_at":"2026-12-12T09:00:00Z","inference_telemetry":{{"cartridge_mode":"pool",
+            "routed_chunks":["core_curated"],"total_turns":{total_turns}}}}}"#
+        )
+    }
+
+    #[test]
+    fn decode_assessment_run_enforces_telemetry_bounds() {
+        assert!(decode_assessment_run(&run_json(1)).is_ok());
+        let err = decode_assessment_run(&run_json(0)).unwrap_err();
+        assert!(err.to_string().contains("total_turns"), "{err}");
+    }
 }

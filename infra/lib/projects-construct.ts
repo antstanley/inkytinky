@@ -27,10 +27,12 @@ import { Queue } from 'aws-cdk-lib/aws-sqs';
 import { Construct } from 'constructs';
 
 import {
+  NANUS_TIMEOUT_SECONDS_GPU,
   PROJECT_ASSESS_EPHEMERAL_STORAGE_MIB,
+  PROJECT_ASSESS_ESM_MAX_CONCURRENCY,
+  PROJECT_ASSESS_ESM_MAX_CONCURRENCY_GPU,
   PROJECT_ASSESS_LAMBDA_MEMORY_MIB,
   PROJECT_ASSESS_LAMBDA_TIMEOUT_SECONDS,
-  PROJECT_ASSESS_MAX_CONCURRENCY,
   PROJECT_ASSESS_MAX_RECEIVE_COUNT,
   PROJECT_ASSESS_VISIBILITY_TIMEOUT_SECONDS,
   PROJECT_VERIFY_BATCH_SIZE_MAX,
@@ -49,6 +51,8 @@ const PLACEHOLDER_LAMBDA_DIR = join(MODULE_DIR, '..', 'assets', 'placeholder-lam
 export interface ProjectsConstructProps {
   readonly config: PortalStackConfig;
   readonly corpusDataBucket: Bucket;
+  /** Published `$LATEST.PUBLISHED` ARN of `inky-lambda-gpu-prod` when GPU IAM inference is active. */
+  readonly inferenceLambdaArn?: string;
 }
 
 /**
@@ -71,8 +75,9 @@ export class ProjectsConstruct extends Construct {
 
   constructor(scope: Construct, id: string, props: ProjectsConstructProps) {
     super(scope, id);
-    const { config, corpusDataBucket } = props;
+    const { config, corpusDataBucket, inferenceLambdaArn } = props;
     const removalPolicy = config.envName === 'prod' ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY;
+    const usesGpuInference = inferenceLambdaArn !== undefined;
 
     this.projectsTable = new Table(this, 'ProjectsTable', {
       partitionKey: { name: 'pk', type: AttributeType.STRING },
@@ -144,6 +149,9 @@ export class ProjectsConstruct extends Construct {
       environment: {
         PROJECTS_TABLE_NAME: this.projectsTable.tableName,
         PROJECT_ASSESS_QUEUE_URL: this.assessQueue.queueUrl,
+        // One shared FIFO group only when jobs must be paired 1:1 with the single GPU environment;
+        // otherwise each project keeps its own group so one failing repo cannot stall the rest.
+        PROJECT_ASSESS_SINGLE_GROUP: usesGpuInference ? 'true' : 'false',
         RUST_LOG: 'info,portal_core=info,project_verifier_lambda=info',
       },
     });
@@ -159,19 +167,33 @@ export class ProjectsConstruct extends Construct {
     const assessorEnv: Record<string, string> = {
       PROJECTS_TABLE_NAME: this.projectsTable.tableName,
       CORPUS_BUCKET_NAME: corpusDataBucket.bucketName,
-      NANUS_LLM_SECRET_ARN: config.nanusLlmSecretArn,
       NANUS_PROVIDER: config.nanusProvider,
       NANUS_MODEL: config.nanusModel,
       NANUS_CONTEXT_MODE: config.nanusContextMode,
       NANUS_STREAM_USAGE: config.nanusStreamUsage,
       SQS_MAX_RECEIVE_COUNT: String(PROJECT_ASSESS_MAX_RECEIVE_COUNT),
       ...(config.nanusBaseUrl !== undefined ? { NANUS_BASE_URL: config.nanusBaseUrl } : {}),
+      ...(usesGpuInference
+        ? {
+            NANUS_INFERENCE_LAMBDA_ARN: inferenceLambdaArn,
+            NANUS_INFERENCE_STREAMING: config.inferenceStreaming ? 'true' : 'false',
+            NANUS_TIMEOUT_SECONDS: String(NANUS_TIMEOUT_SECONDS_GPU),
+            // Lets the assessor release failed messages early: they block the shared FIFO group.
+            PROJECT_ASSESS_RELEASE_QUEUE_URL: this.assessQueue.queueUrl,
+          }
+        : {
+            NANUS_LLM_SECRET_ARN: config.nanusLlmSecretArn,
+          }),
     };
     this.assessorLambda = createAssessorFunction(this, config, assessorEnv);
+    // In GPU mode the single MessageGroupId ("project-assess") + batchSize 1 enforces strictly 1
+    // in-flight assessment at a time; maxConcurrency = 2 only satisfies AWS Lambda's ESM floor.
     this.assessorLambda.addEventSource(
       new SqsEventSource(this.assessQueue, {
         batchSize: 1,
-        maxConcurrency: PROJECT_ASSESS_MAX_CONCURRENCY,
+        maxConcurrency: usesGpuInference
+          ? PROJECT_ASSESS_ESM_MAX_CONCURRENCY_GPU
+          : PROJECT_ASSESS_ESM_MAX_CONCURRENCY,
         reportBatchItemFailures: true,
       }),
     );
@@ -180,6 +202,7 @@ export class ProjectsConstruct extends Construct {
       this.projectsTable,
       corpusDataBucket,
       config.nanusLlmSecretArn,
+      inferenceLambdaArn,
     );
 
     // Stage 3: Daily EventBridge schedule sweeping active projects into Stage-1 verify queue.
@@ -295,6 +318,7 @@ function grantAssessorLeastPrivilege(
   projectsTable: Table,
   corpusDataBucket: Bucket,
   llmSecretArn: string,
+  inferenceLambdaArn: string | undefined,
 ): void {
   assessorLambda.addToRolePolicy(
     new PolicyStatement({
@@ -332,13 +356,24 @@ function grantAssessorLeastPrivilege(
       resources: [corpusDataBucket.arnForObjects('corpus/notes/projects/*')],
     }),
   );
-  assessorLambda.addToRolePolicy(
-    new PolicyStatement({
-      effect: Effect.ALLOW,
-      actions: ['secretsmanager:GetSecretValue'],
-      resources: [llmSecretArn],
-    }),
-  );
+  if (inferenceLambdaArn !== undefined) {
+    // lambda:InvokeFunction authorizes both InvokeWithResponseStream and Invoke.
+    assessorLambda.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ['lambda:InvokeFunction'],
+        resources: [inferenceLambdaArn],
+      }),
+    );
+  } else {
+    assessorLambda.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ['secretsmanager:GetSecretValue'],
+        resources: [llmSecretArn],
+      }),
+    );
+  }
 }
 
 function grantWatcherLeastPrivilege(

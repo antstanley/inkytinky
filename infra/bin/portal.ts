@@ -31,6 +31,56 @@ const nonEmptyString = (value: unknown): string | undefined =>
 const resolveParam = (contextKey: string, envKey: string): string | undefined =>
   nonEmptyString(rawContext(contextKey)) ?? nonEmptyString(process.env[envKey]);
 
+const resolveBool = (contextKey: string, envKey: string): boolean | undefined => {
+  const ctx = rawContext(contextKey);
+  if (typeof ctx === 'boolean') {
+    return ctx;
+  }
+  const str = resolveParam(contextKey, envKey);
+  if (str === undefined) {
+    return undefined;
+  }
+  const lowered = str.toLowerCase();
+  if (lowered === 'true' || lowered === '1') {
+    return true;
+  }
+  if (lowered === 'false' || lowered === '0') {
+    return false;
+  }
+  throw new Error(`Invalid boolean for ${contextKey}/${envKey}: ${str}`);
+};
+
+const resolveNumber = (contextKey: string, envKey: string): number | undefined => {
+  const ctx = rawContext(contextKey);
+  if (typeof ctx === 'number') {
+    return ctx;
+  }
+  const str = resolveParam(contextKey, envKey);
+  if (str === undefined) {
+    return undefined;
+  }
+  const num = Number(str);
+  if (!Number.isFinite(num)) {
+    throw new Error(`Invalid number for ${contextKey}/${envKey}: ${str}`);
+  }
+  return num;
+};
+
+const resolveStringArray = (contextKey: string, envKey: string): string[] | undefined => {
+  const ctx = rawContext(contextKey);
+  if (Array.isArray(ctx)) {
+    return ctx.map((item) => String(item).trim()).filter((item) => item.length > 0);
+  }
+  const str = resolveParam(contextKey, envKey);
+  if (str === undefined) {
+    return undefined;
+  }
+  return str
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+};
+
 const originVerifySecretArn =
   resolveParam('originVerifySecretArn', 'ORIGIN_VERIFY_SECRET_ARN') ??
   PLACEHOLDER_ORIGIN_VERIFY_SECRET_ARN;
@@ -59,6 +109,41 @@ const nanusModel = resolveParam('nanusModel', 'NANUS_MODEL');
 const nanusBaseUrl = resolveParam('nanusBaseUrl', 'NANUS_BASE_URL');
 const nanusContextMode = resolveParam('nanusContextMode', 'NANUS_CONTEXT_MODE');
 const nanusStreamUsage = resolveParam('nanusStreamUsage', 'NANUS_STREAM_USAGE');
+const enableGpuInference = resolveBool('enableGpuInference', 'ENABLE_GPU_INFERENCE');
+const sharedInferenceLambdaArn = resolveParam(
+  'sharedInferenceLambdaArn',
+  'SHARED_INFERENCE_LAMBDA_ARN',
+);
+const inferenceStreaming = resolveBool('inferenceStreaming', 'INFERENCE_STREAMING');
+const inferenceImageUri = resolveParam('inferenceImageUri', 'INFERENCE_IMAGE_URI');
+const inferenceModelBucketName = resolveParam(
+  'inferenceModelBucketName',
+  'INFERENCE_MODEL_BUCKET_NAME',
+);
+const inferenceModelS3Key = resolveParam('inferenceModelS3Key', 'INFERENCE_MODEL_S3_KEY');
+const inferenceCartridgeMode = resolveParam('inferenceCartridgeMode', 'INFERENCE_CARTRIDGE_MODE');
+const inferencePoolS3Prefix = resolveParam('inferencePoolS3Prefix', 'INFERENCE_POOL_S3_PREFIX');
+const inferenceMonolithicIkvKey = resolveParam(
+  'inferenceMonolithicIkvKey',
+  'INFERENCE_MONOLITHIC_IKV_KEY',
+);
+const inferenceInstanceTypes = resolveStringArray(
+  'inferenceInstanceTypes',
+  'INFERENCE_INSTANCE_TYPES',
+);
+const inferenceAcceleratorGib = resolveNumber(
+  'inferenceAcceleratorGib',
+  'INFERENCE_ACCELERATOR_GIB',
+);
+const inferenceMemoryMib = resolveNumber('inferenceMemoryMib', 'INFERENCE_MEMORY_MIB');
+const inferenceMemoryGibPerVcpu = resolveNumber(
+  'inferenceMemoryGibPerVcpu',
+  'INFERENCE_MEMORY_GIB_PER_VCPU',
+);
+const inferenceHostPaged = resolveBool('inferenceHostPaged', 'INFERENCE_HOST_PAGED');
+const inferenceMinEnvs = resolveNumber('inferenceMinEnvs', 'INFERENCE_MIN_ENVS');
+const inferenceMaxEnvs = resolveNumber('inferenceMaxEnvs', 'INFERENCE_MAX_ENVS');
+const inferenceMaxVcpu = resolveNumber('inferenceMaxVcpu', 'INFERENCE_MAX_VCPU');
 
 const config = parsePortalStackConfig({
   envName: resolveParam('envName', 'CDK_ENV_NAME') ?? 'dev',
@@ -85,6 +170,23 @@ const config = parsePortalStackConfig({
   ...(nanusBaseUrl !== undefined ? { nanusBaseUrl } : {}),
   ...(nanusContextMode !== undefined ? { nanusContextMode } : {}),
   ...(nanusStreamUsage !== undefined ? { nanusStreamUsage } : {}),
+  ...(enableGpuInference !== undefined ? { enableGpuInference } : {}),
+  ...(sharedInferenceLambdaArn !== undefined ? { sharedInferenceLambdaArn } : {}),
+  ...(inferenceStreaming !== undefined ? { inferenceStreaming } : {}),
+  ...(inferenceImageUri !== undefined ? { inferenceImageUri } : {}),
+  ...(inferenceModelBucketName !== undefined ? { inferenceModelBucketName } : {}),
+  ...(inferenceModelS3Key !== undefined ? { inferenceModelS3Key } : {}),
+  ...(inferenceCartridgeMode !== undefined ? { inferenceCartridgeMode } : {}),
+  ...(inferencePoolS3Prefix !== undefined ? { inferencePoolS3Prefix } : {}),
+  ...(inferenceMonolithicIkvKey !== undefined ? { inferenceMonolithicIkvKey } : {}),
+  ...(inferenceInstanceTypes !== undefined ? { inferenceInstanceTypes } : {}),
+  ...(inferenceAcceleratorGib !== undefined ? { inferenceAcceleratorGib } : {}),
+  ...(inferenceMemoryMib !== undefined ? { inferenceMemoryMib } : {}),
+  ...(inferenceMemoryGibPerVcpu !== undefined ? { inferenceMemoryGibPerVcpu } : {}),
+  ...(inferenceHostPaged !== undefined ? { inferenceHostPaged } : {}),
+  ...(inferenceMinEnvs !== undefined ? { inferenceMinEnvs } : {}),
+  ...(inferenceMaxEnvs !== undefined ? { inferenceMaxEnvs } : {}),
+  ...(inferenceMaxVcpu !== undefined ? { inferenceMaxVcpu } : {}),
 });
 
 const account =
