@@ -1,6 +1,12 @@
 <script lang="ts">
-  import type { DocumentFrontmatter } from '#lib/markdown/frontmatter.ts';
+  import type { DocumentFrontmatter, FrontmatterAssessment } from '#lib/markdown/frontmatter.ts';
   import type { IntegrityVerification } from '#lib/markdown/integrity.ts';
+  import {
+    formatContextSummary,
+    formatDurationMs,
+    formatEstimatedCostUsd,
+    formatTurnsLabel,
+  } from '#lib/projects/telemetry.ts';
   import { encodeCorpusRoutePath, isSafeHttpUrl } from '#lib/search/helpers.ts';
 
   interface Props {
@@ -9,10 +15,51 @@
     verification: IntegrityVerification;
     contentLength: number;
     etag: string;
+    fallbackAssessment?: FrontmatterAssessment | undefined;
     onReloadIndex?: () => void;
   }
 
-  let { path, frontmatter, verification, contentLength, etag, onReloadIndex }: Props = $props();
+  let {
+    path,
+    frontmatter,
+    verification,
+    contentLength,
+    etag,
+    fallbackAssessment,
+    onReloadIndex,
+  }: Props = $props();
+
+  let assessment = $derived(frontmatter?.assessment ?? fallbackAssessment);
+  let contextSummary = $derived(
+    assessment !== undefined ? formatContextSummary(assessment) : null,
+  );
+  let modelLabel = $derived.by(() => {
+    if (assessment === undefined || assessment.platform !== undefined) {
+      return null;
+    }
+    if (assessment.provider !== undefined && assessment.model !== undefined) {
+      return assessment.provider === assessment.model
+        ? assessment.model
+        : `${assessment.provider} / ${assessment.model}`;
+    }
+    return assessment.model ?? assessment.provider ?? null;
+  });
+  let hasRenderableAssessment = $derived(
+    assessment !== undefined &&
+      (assessment.decode_tok_s !== undefined ||
+        assessment.turns !== undefined ||
+        contextSummary !== null ||
+        assessment.peak_vram_mib !== undefined ||
+        assessment.estimated_cost_usd !== undefined ||
+        assessment.overall_ms !== undefined ||
+        assessment.inference_ms !== undefined ||
+        assessment.avg_ttft_ms !== undefined ||
+        assessment.completed_at !== undefined ||
+        assessment.platform !== undefined ||
+        modelLabel !== null ||
+        assessment.cartridges.length > 0 ||
+        assessment.cartridge_mode !== undefined),
+  );
 
   let shortComputed = $derived(verification.computed_hash.slice(0, 23));
   let relationsHref = $derived(`/relations/${encodeCorpusRoutePath(path)}`);
@@ -118,6 +165,103 @@
       </div>
     {/if}
   </dl>
+
+  {#if assessment !== undefined && hasRenderableAssessment}
+    <div class="assessment-block" aria-label="Assessment telemetry">
+      <h3 class="assessment-heading">Assessment Telemetry</h3>
+      <dl class="meta-list">
+        {#if assessment.decode_tok_s !== undefined}
+          <div class="meta-row">
+            <dt>Decode speed</dt>
+            <dd class="mono-wrap">
+              {assessment.decode_tok_s.toFixed(2)} tok/s
+              {#if assessment.turns !== undefined}
+                · {formatTurnsLabel(assessment.turns)}
+              {/if}
+            </dd>
+          </div>
+        {:else if assessment.turns !== undefined}
+          <div class="meta-row">
+            <dt>Inference turns</dt>
+            <dd class="mono-wrap">{formatTurnsLabel(assessment.turns)}</dd>
+          </div>
+        {/if}
+
+        {#if contextSummary !== null || assessment.peak_vram_mib !== undefined}
+          <div class="meta-row">
+            <dt>Context used</dt>
+            <dd class="mono-wrap">
+              {#if contextSummary !== null}
+                {contextSummary}
+              {/if}
+              {#if assessment.peak_vram_mib !== undefined}
+                {#if contextSummary !== null} · {/if}{assessment.peak_vram_mib} MiB VRAM
+              {/if}
+            </dd>
+          </div>
+        {/if}
+
+        {#if assessment.estimated_cost_usd !== undefined}
+          <div class="meta-row">
+            <dt>Approx. cost</dt>
+            <dd class="mono-wrap">{formatEstimatedCostUsd(assessment.estimated_cost_usd)}</dd>
+          </div>
+        {/if}
+
+        {#if assessment.overall_ms !== undefined || assessment.inference_ms !== undefined || assessment.avg_ttft_ms !== undefined}
+          <div class="meta-row">
+            <dt>
+              {assessment.inference_ms !== undefined
+                ? 'Duration (overall / inference)'
+                : 'Duration'}
+            </dt>
+            <dd class="mono-wrap">
+              {#if assessment.inference_ms !== undefined}
+                {formatDurationMs(assessment.overall_ms)} / {formatDurationMs(assessment.inference_ms)}
+              {:else if assessment.overall_ms !== undefined}
+                {formatDurationMs(assessment.overall_ms)}
+              {/if}
+              {#if assessment.avg_ttft_ms !== undefined}
+                {#if assessment.overall_ms !== undefined || assessment.inference_ms !== undefined} · {/if}TTFT {formatDurationMs(assessment.avg_ttft_ms)}
+              {/if}
+            </dd>
+          </div>
+        {/if}
+
+        {#if assessment.completed_at !== undefined}
+          <div class="meta-row">
+            <dt>Completed (UTC)</dt>
+            <dd class="mono-wrap">{assessment.completed_at}</dd>
+          </div>
+        {/if}
+
+        {#if assessment.platform !== undefined}
+          <div class="meta-row">
+            <dt>Inference platform</dt>
+            <dd class="mono-wrap">{assessment.platform}</dd>
+          </div>
+        {:else if modelLabel !== null}
+          <div class="meta-row">
+            <dt>Model</dt>
+            <dd class="mono-wrap">{modelLabel}</dd>
+          </div>
+        {/if}
+
+        {#if assessment.cartridges.length > 0 || assessment.cartridge_mode !== undefined}
+          <div class="meta-row">
+            <dt>Cartridges</dt>
+            <dd class="mono-wrap">
+              {#if assessment.cartridge_mode !== undefined}
+                {assessment.cartridge_mode}
+                {#if assessment.cartridges.length > 0} · {/if}
+              {/if}
+              {assessment.cartridges.join(', ')}
+            </dd>
+          </div>
+        {/if}
+      </dl>
+    </div>
+  {/if}
 
   {#if frontmatter && frontmatter.tags.length > 0}
     <div class="tags-wrap" aria-label="Document tags">
@@ -228,6 +372,23 @@
     font-family: var(--font-mono);
     font-size: 0.75rem;
     font-variant-ligatures: none;
+  }
+
+  .assessment-block {
+    padding-top: 12px;
+    border-top: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .assessment-heading {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--accent-parchment);
   }
 
   .tags-wrap {

@@ -749,6 +749,8 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
           NANUS_INFERENCE_STREAMING: 'true',
           NANUS_TIMEOUT_SECONDS: '780',
           NANUS_INFERENCE_LAMBDA_ARN: Match.anyValue(),
+          INFERENCE_INSTANCE_TYPES: 'g6e.xlarge',
+          INFERENCE_ACCELERATOR_GIB: '48',
           PROJECT_ASSESS_RELEASE_QUEUE_URL: Match.anyValue(),
         }),
       },
@@ -821,6 +823,8 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
           NANUS_INFERENCE_LAMBDA_ARN: TEST_SHARED_GPU_ARN,
           NANUS_INFERENCE_STREAMING: 'true',
           NANUS_TIMEOUT_SECONDS: '780',
+          INFERENCE_INSTANCE_TYPES: 'g6e.xlarge',
+          INFERENCE_ACCELERATOR_GIB: '48',
         }),
       },
     });

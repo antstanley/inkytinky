@@ -26,10 +26,11 @@ use tracing::{error, info, warn};
 
 use crate::lambda_proxy::{LambdaInvoker, LambdaOpenAiProxy, ProxyConfig};
 use crate::validate::{
-    NANUS_TIMEOUT_SECONDS_MIN, NanusRuntimeConfig, TaxonomyNormalizer, build_nanus_args,
-    compute_blake3_content_hash, load_nanus_config, nanus_credential_env_var,
-    render_nanus_config_toml, validate_assess_message, validate_assessment_output,
-    validate_okf_project_markdown,
+    DocumentAssessmentMetadata, NANUS_TIMEOUT_SECONDS_MIN, NanusRuntimeConfig, TaxonomyNormalizer,
+    build_nanus_args, compute_blake3_content_hash, estimate_assessment_cost_micro_usd,
+    inject_assessment_frontmatter, load_nanus_config, nanus_credential_env_var,
+    render_nanus_config_toml, resolve_inference_platform_from, validate_assess_message,
+    validate_assessment_output, validate_okf_project_markdown,
 };
 
 const WORK_ROOT: &str = "/tmp/work";
@@ -549,6 +550,18 @@ async fn process_record(
 
             let nanus_res = run_nanus_agent(&prompt, &work_dir, None, &effective_cfg).await;
             inference_telemetry = proxy.shutdown().await;
+            if let Some(ref mut tel) = inference_telemetry {
+                let platform =
+                    resolve_inference_platform_from(|k| std::env::var(k).ok(), &nanus_cfg.model);
+                let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let inf_ms = tel.inference_duration_ms.unwrap_or(0);
+                tel.estimated_cost_micro_usd = Some(estimate_assessment_cost_micro_usd(
+                    elapsed_ms,
+                    inf_ms,
+                    platform.hourly_usd,
+                ));
+                tel.inference_platform = Some(platform.label);
+            }
             nanus_res?;
         } else {
             let api_key = load_secret(
@@ -577,7 +590,24 @@ async fn process_record(
             .map_err(|err| {
                 AssessorError::ValidationFailed(format!("failed reading project.md: {err}"))
             })?;
-        let markdown_bytes = validate_okf_project_markdown(&markdown_text)
+        let _ = validate_okf_project_markdown(&markdown_text)
+            .map_err(|e| AssessorError::ValidationFailed(e.to_string()))?;
+
+        let now = now_timestamp();
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let doc_meta = DocumentAssessmentMetadata {
+            completed_at: now.as_str().to_owned(),
+            overall_ms: duration_ms,
+            provider: nanus_cfg.provider.clone(),
+            model: nanus_cfg.model.clone(),
+            telemetry: inference_telemetry.clone(),
+        };
+        let markdown_bytes = inject_assessment_frontmatter(&markdown_text, &doc_meta)
+            .map_err(|e| AssessorError::ValidationFailed(e.to_string()))?;
+        let rendered_str = std::str::from_utf8(&markdown_bytes).map_err(|err| {
+            AssessorError::ValidationFailed(format!("injected markdown is not valid UTF-8: {err}"))
+        })?;
+        let _ = validate_okf_project_markdown(rendered_str)
             .map_err(|e| AssessorError::ValidationFailed(e.to_string()))?;
         let source_hash = compute_blake3_content_hash(&markdown_bytes)
             .map_err(|e| AssessorError::ValidationFailed(e.to_string()))?;
@@ -595,9 +625,6 @@ async fn process_record(
             .send()
             .await
             .map_err(|err| AssessorError::StorageError(format!("S3 PutObject failed: {err}")))?;
-
-        let now = now_timestamp();
-        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         apply_assessment_success(
             &mut record,
@@ -1245,13 +1272,22 @@ async fn put_project_record(
     }
 }
 
+fn serialize_validated_run(run: &AssessmentRunSummary) -> Result<String, String> {
+    if let Some(ref telemetry) = run.inference_telemetry {
+        telemetry
+            .validate()
+            .map_err(|err| format!("invalid AssessmentRunSummary inference_telemetry: {err}"))?;
+    }
+    serde_json::to_string(run)
+        .map_err(|err| format!("failed serializing AssessmentRunSummary: {err}"))
+}
+
 async fn put_run_record(
     dynamo: &DynamoClient,
     table_name: &str,
     run: &AssessmentRunSummary,
 ) -> Result<(), String> {
-    let payload_json = serde_json::to_string(run)
-        .map_err(|err| format!("failed serializing AssessmentRunSummary: {err}"))?;
+    let payload_json = serialize_validated_run(run)?;
     let ttl_epoch = now_unix_secs().saturating_add(RUN_TTL_SECONDS);
     dynamo
         .put_item()
@@ -1540,6 +1576,64 @@ mod tests {
         assert!(rec.assessment_lease_run_id.is_none());
         assert!(rec.assessment_lease_expires_at.is_none());
         assert_eq!(rec.corpus_path, Some(cp));
+    }
+
+    #[test]
+    fn serialize_validated_run_enforces_telemetry_bounds() {
+        let slug = ProjectSlug::parse("github-antstanley-inky-lambda").unwrap();
+        let canonical = AbsoluteUrl::parse("https://github.com/antstanley/inky-lambda").unwrap();
+        let clone = AbsoluteUrl::parse("https://github.com/antstanley/inky-lambda.git").unwrap();
+        let sha = GitCommitSha::parse("a".repeat(40)).unwrap();
+        let ts = Timestamp::parse("2026-12-12T00:00:00Z").unwrap();
+        let msg = ProjectAssessMessage {
+            run_id: "run-42".to_owned(),
+            slug,
+            canonical_repo_url: canonical,
+            clone_url: clone,
+            forge: ProjectForge::Github,
+            default_branch: "main".to_owned(),
+            commit_sha: sha,
+            trigger: AssessmentTrigger::Submission,
+            enqueued_at: ts.clone(),
+        };
+        let enriched_tel = AssessmentInferenceTelemetry {
+            cartridge_mode: portal_types::InferenceCartridgeMode::Pool,
+            routed_chunks: vec!["core_curated".to_owned()],
+            total_turns: 2,
+            avg_ttft_ms: Some(180),
+            avg_decode_tok_s_x100: Some(8_100),
+            peak_active_vram_mib: Some(460),
+            inference_duration_ms: Some(4_500),
+            context_prefix_tokens: Some(457_754),
+            peak_prompt_tokens: Some(1_200),
+            total_completion_tokens: Some(320),
+            estimated_cost_micro_usd: Some(3_450),
+            inference_platform: Some(
+                "AWS Lambda Managed Instances · g6e.xlarge (NVIDIA L40S 48 GiB, us-east-1) · inkling-2-mini"
+                    .to_owned(),
+            ),
+        };
+        let ok_run = build_failed_run_summary(
+            &msg,
+            3,
+            true,
+            (ts.clone(), 5678),
+            "Stage-2 assessment failed: NanusFailed".to_owned(),
+            Some(enriched_tel.clone()),
+        );
+        assert!(serialize_validated_run(&ok_run).is_ok());
+
+        let mut bad_tel = enriched_tel;
+        bad_tel.inference_platform = Some("   ".to_owned());
+        let bad_run = build_failed_run_summary(
+            &msg,
+            3,
+            true,
+            (ts, 5678),
+            "Stage-2 assessment failed: NanusFailed".to_owned(),
+            Some(bad_tel),
+        );
+        assert!(serialize_validated_run(&bad_run).is_err());
     }
 
     #[tokio::test]

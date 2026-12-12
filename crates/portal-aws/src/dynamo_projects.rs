@@ -608,5 +608,45 @@ mod tests {
         assert!(decode_assessment_run(&run_json(1)).is_ok());
         let err = decode_assessment_run(&run_json(0)).unwrap_err();
         assert!(err.to_string().contains("total_turns"), "{err}");
+
+        // Round-trip all extended telemetry fields through DynamoDB JSON encoding/decoding.
+        let rich_json = r#"{"run_id":"run-2","slug":"org-repo","trigger":"submission","status":"ready",
+            "started_at":"2026-12-12T09:00:00Z","completed_at":"2026-12-12T09:04:00Z",
+            "duration_ms":240000,"inference_telemetry":{"cartridge_mode":"pool",
+            "routed_chunks":["core_curated","web_01"],"total_turns":6,"avg_ttft_ms":192,
+            "avg_decode_tok_s_x100":8440,"peak_active_vram_mib":455,
+            "inference_duration_ms":192400,"context_prefix_tokens":457754,
+            "peak_prompt_tokens":24927,"total_completion_tokens":5038,
+            "estimated_cost_micro_usd":145500,
+            "inference_platform":"AWS Lambda Managed Instances · g6e.2xlarge (NVIDIA L40S 48 GiB, us-east-1)"}}"#;
+        let decoded = decode_assessment_run(rich_json).unwrap();
+        let tel = decoded.inference_telemetry.as_ref().unwrap();
+        assert_eq!(tel.inference_duration_ms, Some(192_400));
+        assert_eq!(tel.context_prefix_tokens, Some(457_754));
+        assert_eq!(tel.peak_prompt_tokens, Some(24_927));
+        assert_eq!(tel.total_completion_tokens, Some(5_038));
+        assert_eq!(tel.estimated_cost_micro_usd, Some(145_500));
+        assert!(
+            tel.inference_platform
+                .as_deref()
+                .is_some_and(|p| p.contains("g6e.2xlarge"))
+        );
+        assert!(validate_run_telemetry(&decoded).is_ok());
+
+        // Reject blank or oversized inference_platform on DynamoDB read/write boundary.
+        let blank_platform = r#"{"run_id":"run-3","slug":"org-repo","trigger":"submission","status":"ready",
+            "started_at":"2026-12-12T09:00:00Z","inference_telemetry":{"cartridge_mode":"pool",
+            "routed_chunks":[],"total_turns":1,"inference_platform":"   "}}"#;
+        let err = decode_assessment_run(blank_platform).unwrap_err();
+        assert!(err.to_string().contains("inference_platform"), "{err}");
+
+        let oversized_platform = format!(
+            r#"{{"run_id":"run-4","slug":"org-repo","trigger":"submission","status":"ready",
+            "started_at":"2026-12-12T09:00:00Z","inference_telemetry":{{"cartridge_mode":"pool",
+            "routed_chunks":[],"total_turns":1,"inference_platform":"{}"}}}}"#,
+            "x".repeat(257)
+        );
+        let err = decode_assessment_run(&oversized_platform).unwrap_err();
+        assert!(err.to_string().contains("inference_platform"), "{err}");
     }
 }
