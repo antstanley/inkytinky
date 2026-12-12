@@ -218,15 +218,17 @@ export class InferenceConstruct extends Construct {
 
     const removalPolicy = config.envName === 'prod' ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY;
 
-    // Dedicated zero-inbound VPC with S3 VPC Gateway Endpoint ($0.00/GB). Subnets are isolated over
-    // IPv4; their only other route is the narrow outbound IPv6 one added below. The flag stops CDK
-    // creating a second, unused egress-only gateway for a VPC without PRIVATE_WITH_EGRESS subnets.
+    // Dedicated zero-inbound VPC with S3 VPC Gateway Endpoint ($0.00/GB) spanning all 4 us-east-1
+    // AZs offering g6e GPUs (us-east-1a..d) so Lambda Managed Instances can route around single-AZ
+    // InsufficientInstanceCapacity. Subnets are isolated over IPv4; their only other route is the
+    // narrow outbound IPv6 one added below. The flag stops CDK creating a second, unused
+    // egress-only gateway for a VPC without PRIVATE_WITH_EGRESS subnets.
     this.node.setContext(EC2_REQUIRE_PRIVATE_SUBNETS_FOR_EGRESSONLYINTERNETGATEWAY, true);
     this.vpc = new Vpc(this, 'InferenceVpc', {
       vpcName: `inkytinky-lmi-gpu-${config.envName}`,
       ipAddresses: IpAddresses.cidr('10.78.0.0/16'),
       ipProtocol: IpProtocol.DUAL_STACK,
-      maxAzs: 2,
+      availabilityZones: ['us-east-1a', 'us-east-1b', 'us-east-1c', 'us-east-1d'],
       natGateways: 0,
       subnetConfiguration: [
         {

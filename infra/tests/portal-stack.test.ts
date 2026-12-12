@@ -608,7 +608,7 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
     // Function logs leave over IPv6 on 443 to the AWS API block only: no default route in either family.
     t.resourceCountIs('AWS::EC2::EgressOnlyInternetGateway', 1);
     const routes = Object.values(t.findResources('AWS::EC2::Route'));
-    expect(routes).toHaveLength(2);
+    expect(routes).toHaveLength(4);
     for (const route of routes) {
       const props = route.Properties as Record<string, unknown>;
       expect(props['DestinationIpv6CidrBlock']).toBe('2600:1f70:8000::/39');
@@ -616,7 +616,7 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
       expect(props['DestinationCidrBlock']).toBeUndefined();
     }
     const subnets = Object.values(t.findResources('AWS::EC2::Subnet'));
-    expect(subnets).toHaveLength(2);
+    expect(subnets).toHaveLength(4);
     for (const subnet of subnets) {
       const props = subnet.Properties as Record<string, unknown>;
       expect(props['AssignIpv6AddressOnCreation']).toBe(true);
