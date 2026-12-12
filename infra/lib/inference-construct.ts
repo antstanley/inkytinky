@@ -1,12 +1,16 @@
-import { Duration, RemovalPolicy, Size, Stack } from 'aws-cdk-lib';
+import { Duration, RemovalPolicy, Size, Stack, Token } from 'aws-cdk-lib';
 import {
+  CfnEgressOnlyInternetGateway,
   GatewayVpcEndpointAwsService,
   type IVpc,
   InstanceType,
-  InterfaceVpcEndpointAwsService,
   IpAddresses,
+  IpProtocol,
+  Peer,
   Port,
+  RouterType,
   SecurityGroup,
+  Subnet,
   SubnetType,
   Vpc,
 } from 'aws-cdk-lib/aws-ec2';
@@ -30,12 +34,15 @@ import {
   SystemLogLevel,
 } from 'aws-cdk-lib/aws-lambda';
 import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
+import { EC2_REQUIRE_PRIVATE_SUBNETS_FOR_EGRESSONLYINTERNETGATEWAY } from 'aws-cdk-lib/cx-api';
 import { Construct } from 'constructs';
 
 import {
   INFERENCE_GPU_EPHEMERAL_MIB,
   INFERENCE_GPU_MAX_CONCURRENCY_PER_ENV,
   INFERENCE_GPU_TIMEOUT_SECONDS,
+  INFERENCE_LOGS_IPV6_CIDR,
+  INFERENCE_LOGS_IPV6_REGION,
   INFERENCE_POOL_MAX_ACTIVE_TOKS,
   INFERENCE_POOL_RAM_BUDGET_GIB_24G,
   INFERENCE_POOL_RAM_BUDGET_GIB_G6E,
@@ -171,9 +178,9 @@ function createInferenceExecutionRole(scope: Construct, modelBucketName: string)
 
 /**
  * Provisions the private, scale-to-zero AWS Lambda Managed Instances (GPU) inference tier:
- * - Dedicated `PRIVATE_ISOLATED` VPC (`10.78.0.0/16`, zero IGW, zero NAT GW, zero public IPv4)
+ * - Dedicated dual-stack VPC (`10.78.0.0/16`, zero IGW, zero NAT GW, zero public IPv4)
  * - S3 VPC Gateway Endpoint (`$0.00/GB` model & `.ikv` cartridge pulls) + zero-inbound Security Group
- * - CloudWatch Logs VPC Interface Endpoint (function logs; billed hourly per AZ even at zero scale)
+ * - Egress-only internet gateway routing IPv6 port 443 to the AWS API block only (function logs; no hourly charge)
  * - Native `AWS::Lambda::CapacityProvider` (`x86_64`, `g6e.xlarge`, `MaxVCpuCount >= 12`)
  * - Native `AWS::Lambda::Function` (`inky-lambda-gpu-<env>:$LATEST.PUBLISHED`) with `AcceleratorConfig`,
  *   `PerExecutionEnvironmentMaxConcurrency = 1`, `MinExecutionEnvironments = 0`, `MaxExecutionEnvironments = 1`,
@@ -194,12 +201,23 @@ export class InferenceConstruct extends Construct {
       throw new Error('InferenceConstruct requires config.inferenceImageUri');
     }
 
+    const { region } = Stack.of(this);
+    if (!Token.isUnresolved(region) && region !== INFERENCE_LOGS_IPV6_REGION) {
+      throw new Error(
+        `InferenceConstruct supports only ${INFERENCE_LOGS_IPV6_REGION} (got ${region}): update INFERENCE_LOGS_IPV6_CIDR for other regions`,
+      );
+    }
+
     const removalPolicy = config.envName === 'prod' ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY;
 
-    // Dedicated zero-inbound PRIVATE_ISOLATED VPC with S3 VPC Gateway Endpoint ($0.00/GB).
+    // Dedicated zero-inbound VPC with S3 VPC Gateway Endpoint ($0.00/GB). Subnets are isolated over
+    // IPv4; their only other route is the narrow outbound IPv6 one added below. The flag stops CDK
+    // creating a second, unused egress-only gateway for a VPC without PRIVATE_WITH_EGRESS subnets.
+    this.node.setContext(EC2_REQUIRE_PRIVATE_SUBNETS_FOR_EGRESSONLYINTERNETGATEWAY, true);
     this.vpc = new Vpc(this, 'InferenceVpc', {
       vpcName: `inkytinky-lmi-gpu-${config.envName}`,
       ipAddresses: IpAddresses.cidr('10.78.0.0/16'),
+      ipProtocol: IpProtocol.DUAL_STACK,
       maxAzs: 2,
       natGateways: 0,
       subnetConfiguration: [
@@ -207,6 +225,7 @@ export class InferenceConstruct extends Construct {
           name: 'isolated',
           subnetType: SubnetType.PRIVATE_ISOLATED,
           cidrMask: 24,
+          ipv6AssignAddressOnCreation: true,
         },
       ],
     });
@@ -222,22 +241,26 @@ export class InferenceConstruct extends Construct {
       allowAllOutbound: true,
     });
 
-    // Managed Instances ship function logs through this VPC, which has no other route to CloudWatch.
-    const logsEndpointSecurityGroup = new SecurityGroup(this, 'LogsEndpointSecurityGroup', {
-      vpc: this.vpc as unknown as IVpc,
-      description: 'HTTPS from GPU inference instances to the CloudWatch Logs endpoint',
-      allowAllOutbound: false,
+    // Managed Instances ship function logs through this VPC. An egress-only internet gateway has no
+    // hourly charge, unlike an interface endpoint. The route and security group rule admit only the
+    // AWS block holding the Logs endpoint, so there is no general internet egress.
+    // AWS does not document whether log delivery uses IPv6 (logs.<region>.amazonaws.com is IPv4-only,
+    // logs.<region>.api.aws is dual-stack), so confirm function logs arrive after the first deploy.
+    const egressOnlyGateway = new CfnEgressOnlyInternetGateway(this, 'EgressOnlyInternetGateway', {
+      vpcId: this.vpc.vpcId,
     });
-    logsEndpointSecurityGroup.addIngressRule(
-      this.securityGroup,
+    for (const subnet of this.vpc.isolatedSubnets) {
+      (subnet as Subnet).addRoute('LogsIpv6Route', {
+        routerType: RouterType.EGRESS_ONLY_INTERNET_GATEWAY,
+        routerId: egressOnlyGateway.ref,
+        destinationIpv6CidrBlock: INFERENCE_LOGS_IPV6_CIDR,
+      });
+    }
+    this.securityGroup.addEgressRule(
+      Peer.ipv6(INFERENCE_LOGS_IPV6_CIDR),
       Port.tcp(443),
-      'GPU inference function logs',
+      'HTTPS over IPv6 to CloudWatch Logs',
     );
-    this.vpc.addInterfaceEndpoint('LogsInterfaceEndpoint', {
-      service: InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS,
-      securityGroups: [logsEndpointSecurityGroup],
-      open: false,
-    });
 
     const operatorRole = new Role(this, 'CapacityProviderOperatorRole', {
       roleName: `inky-lambda-cp-operator-${config.envName}`,

@@ -571,7 +571,7 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
     originVerifyHeaderValue: 'test-origin-verify-header-value',
   };
 
-  it('provisions native L2 GPU CapacityProvider, PRIVATE_ISOLATED VPC, S3 Gateway Endpoint, and read-only IAM in prod', () => {
+  it('provisions native L2 GPU CapacityProvider, IPv4-isolated VPC, S3 Gateway Endpoint, and read-only IAM in prod', () => {
     const app = new App();
     const config = parsePortalStackConfig({
       ...baseConfig,
@@ -601,24 +601,38 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
     t.hasResourceProperties('AWS::EC2::VPC', {
       CidrBlock: '10.78.0.0/16',
     });
-    t.resourceCountIs('AWS::EC2::VPCEndpoint', 2);
+    t.resourceCountIs('AWS::EC2::VPCEndpoint', 1);
     t.hasResourceProperties('AWS::EC2::VPCEndpoint', {
       VpcEndpointType: 'Gateway',
     });
-    // Function logs leave the isolated VPC only through this endpoint, reachable only on 443 from the GPU SG.
-    t.hasResourceProperties('AWS::EC2::VPCEndpoint', {
-      VpcEndpointType: 'Interface',
-      ServiceName: 'com.amazonaws.us-east-1.logs',
-      PrivateDnsEnabled: true,
-    });
-    t.resourceCountIs('AWS::EC2::SecurityGroupIngress', 1);
-    t.hasResourceProperties('AWS::EC2::SecurityGroupIngress', {
-      FromPort: 443,
-      ToPort: 443,
-      GroupId: { 'Fn::GetAtt': [Match.stringLikeRegexp('LogsEndpointSecurityGroup'), 'GroupId'] },
-      SourceSecurityGroupId: {
-        'Fn::GetAtt': [Match.stringLikeRegexp('InferenceSecurityGroup'), 'GroupId'],
-      },
+    // Function logs leave over IPv6 on 443 to the AWS API block only: no default route in either family.
+    t.resourceCountIs('AWS::EC2::EgressOnlyInternetGateway', 1);
+    const routes = Object.values(t.findResources('AWS::EC2::Route'));
+    expect(routes).toHaveLength(2);
+    for (const route of routes) {
+      const props = route.Properties as Record<string, unknown>;
+      expect(props['DestinationIpv6CidrBlock']).toBe('2600:1f70:8000::/39');
+      expect(props['EgressOnlyInternetGatewayId']).toBeDefined();
+      expect(props['DestinationCidrBlock']).toBeUndefined();
+    }
+    const subnets = Object.values(t.findResources('AWS::EC2::Subnet'));
+    expect(subnets).toHaveLength(2);
+    for (const subnet of subnets) {
+      const props = subnet.Properties as Record<string, unknown>;
+      expect(props['AssignIpv6AddressOnCreation']).toBe(true);
+      expect(props['MapPublicIpOnLaunch']).toBe(false);
+    }
+    t.resourceCountIs('AWS::EC2::SecurityGroupIngress', 0);
+    t.hasResourceProperties('AWS::EC2::SecurityGroup', {
+      SecurityGroupEgress: [
+        Match.objectLike({ CidrIp: '0.0.0.0/0', IpProtocol: '-1' }),
+        Match.objectLike({
+          CidrIpv6: '2600:1f70:8000::/39',
+          IpProtocol: 'tcp',
+          FromPort: 443,
+          ToPort: 443,
+        }),
+      ],
     });
     const sgs = t.findResources('AWS::EC2::SecurityGroup');
     for (const sg of Object.values(sgs)) {
@@ -743,6 +757,24 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
 
     t.hasOutput('InferenceFunctionArn', { Value: Match.anyValue() });
     t.hasOutput('InferenceCapacityProviderArn', { Value: Match.anyValue() });
+  });
+
+  it('rejects GPU inference outside the region its logs CIDR belongs to', () => {
+    const config = parsePortalStackConfig({
+      ...baseConfig,
+      envName: 'prod',
+      enableGpuInference: true,
+      inferenceImageUri: TEST_ECR_IMAGE,
+      nanusProvider: 'inkling-2-mini',
+      nanusModel: 'inkling-2-mini',
+    });
+    expect(
+      () =>
+        new PortalStack(new App(), 'WrongRegionStack', {
+          config,
+          env: { account: '977033859625', region: 'eu-west-1' },
+        }),
+    ).toThrow(/supports only us-east-1/);
   });
 
   it('wires staging to prod shared GPU Lambda via IAM without provisioning duplicate GPU resources', () => {
