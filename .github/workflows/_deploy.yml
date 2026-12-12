@@ -124,6 +124,23 @@ jobs:
           NANUS_BASE_URL: ${{ vars.NANUS_BASE_URL }}
           NANUS_CONTEXT_MODE: ${{ vars.NANUS_CONTEXT_MODE }}
           NANUS_STREAM_USAGE: ${{ vars.NANUS_STREAM_USAGE }}
+          ENABLE_GPU_INFERENCE: ${{ vars.ENABLE_GPU_INFERENCE }}
+          SHARED_INFERENCE_LAMBDA_ARN: ${{ vars.SHARED_INFERENCE_LAMBDA_ARN }}
+          INFERENCE_STREAMING: ${{ vars.INFERENCE_STREAMING }}
+          INFERENCE_IMAGE_URI: ${{ vars.INFERENCE_IMAGE_URI }}
+          INFERENCE_MODEL_BUCKET_NAME: ${{ vars.INFERENCE_MODEL_BUCKET_NAME }}
+          INFERENCE_MODEL_S3_KEY: ${{ vars.INFERENCE_MODEL_S3_KEY }}
+          INFERENCE_CARTRIDGE_MODE: ${{ vars.INFERENCE_CARTRIDGE_MODE }}
+          INFERENCE_POOL_S3_PREFIX: ${{ vars.INFERENCE_POOL_S3_PREFIX }}
+          INFERENCE_MONOLITHIC_IKV_KEY: ${{ vars.INFERENCE_MONOLITHIC_IKV_KEY }}
+          INFERENCE_INSTANCE_TYPES: ${{ vars.INFERENCE_INSTANCE_TYPES }}
+          INFERENCE_ACCELERATOR_GIB: ${{ vars.INFERENCE_ACCELERATOR_GIB }}
+          INFERENCE_MEMORY_MIB: ${{ vars.INFERENCE_MEMORY_MIB }}
+          INFERENCE_MEMORY_GIB_PER_VCPU: ${{ vars.INFERENCE_MEMORY_GIB_PER_VCPU }}
+          INFERENCE_HOST_PAGED: ${{ vars.INFERENCE_HOST_PAGED }}
+          INFERENCE_MIN_ENVS: ${{ vars.INFERENCE_MIN_ENVS }}
+          INFERENCE_MAX_ENVS: ${{ vars.INFERENCE_MAX_ENVS }}
+          INFERENCE_MAX_VCPU: ${{ vars.INFERENCE_MAX_VCPU }}
         run: |
           pnpm --filter infra exec cdk deploy "InklingPortalStack-${CDK_ENV_NAME}" \
             --require-approval never \
@@ -148,6 +165,8 @@ jobs:
           print(f"web_bucket={stack['WebAssetsBucketName']}")
           print(f"corpus_bucket={stack['CorpusDataBucketName']}")
           print(f"indexer_function={stack['IndexerFunctionName']}")
+          if "InferenceFunctionArn" in stack:
+              print(f"inference_function_arn={stack['InferenceFunctionArn']}")
           PY
 
       - name: Publish SvelteKit 3 SPA to WebAssetsBucket & invalidate shell
@@ -177,4 +196,7 @@ jobs:
             echo "- **Region:** \`${AWS_REGION}\`"
             echo "- **Stack:** \`InklingPortalStack-${CDK_ENV_NAME}\`"
             echo "- **Distribution ID:** \`${{ steps.cdk_outputs.outputs.distribution_id }}\`"
+            if [ -n "${{ steps.cdk_outputs.outputs.inference_function_arn }}" ]; then
+              echo "- **GPU Inference ARN:** \`${{ steps.cdk_outputs.outputs.inference_function_arn }}\`"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
