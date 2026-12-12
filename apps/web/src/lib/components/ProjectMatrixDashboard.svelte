@@ -292,7 +292,7 @@
     padding: 18px 20px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 18px;
   }
 
   .dashboard-header {
@@ -362,8 +362,6 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px 16px;
-    padding-top: 8px;
-    border-top: 1px solid var(--border-subtle);
   }
 
   .arch-filter-group {

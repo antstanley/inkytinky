@@ -214,8 +214,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: 14px;
-    padding-top: 8px;
-    border-top: 1px solid var(--border-subtle);
+    padding-top: 6px;
     font-family: var(--font-mono);
     font-size: 0.8rem;
   }

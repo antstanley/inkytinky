@@ -14,11 +14,12 @@
 
   interface Props {
     filters: SearchFilterState;
+    collapsed?: boolean;
     onUpdate: (patch: Partial<SearchFilterState>) => void;
     onReset: () => void;
   }
 
-  let { filters, onUpdate, onReset }: Props = $props();
+  let { filters, collapsed = false, onUpdate, onReset }: Props = $props();
 
   let drawerOpen = $state(false);
   let triggerBtn: HTMLButtonElement | undefined = $state();
@@ -217,8 +218,17 @@
   </button>
 </div>
 
-<aside class="desktop-rail" aria-label="Search filters">
-  {@render controls('rail')}
+<aside
+  id="desktop-facet-rail"
+  class="desktop-rail"
+  class:is-collapsed={collapsed}
+  aria-label="Search filters"
+  aria-hidden={collapsed}
+  inert={collapsed}
+>
+  <div class="rail-inner">
+    {@render controls('rail')}
+  </div>
 </aside>
 
 {#if drawerOpen}
@@ -253,14 +263,34 @@
 
 <style>
   .desktop-rail {
-    background-color: var(--surface-panel);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    padding: 16px;
+    overflow: hidden;
+    min-width: 0;
+    align-self: start;
+  }
+
+  .rail-inner {
+    width: 280px;
+    padding-right: 20px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
-    align-self: start;
+    gap: 16px;
+    opacity: 1;
+    transform: translateX(0);
+    transition:
+      opacity 200ms ease-out,
+      transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .desktop-rail.is-collapsed .rail-inner {
+    opacity: 0;
+    transform: translateX(-16px);
+    pointer-events: none;
+  }
+
+  @media (max-width: 1199px) {
+    .rail-inner {
+      width: 260px;
+    }
   }
 
   .mobile-trigger-bar {
@@ -352,8 +382,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding-bottom: 10px;
-    border-bottom: 1px solid var(--border-subtle);
+    padding-bottom: 6px;
   }
 
   .drawer-title {

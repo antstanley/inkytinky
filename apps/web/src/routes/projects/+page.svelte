@@ -230,7 +230,7 @@
   .projects-page {
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 24px;
   }
 
   .page-header {
@@ -239,8 +239,6 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: 14px 20px;
-    padding-bottom: 14px;
-    border-bottom: 1px solid var(--border-subtle);
   }
 
   .eyebrow {
@@ -286,10 +284,6 @@
   }
 
   .filter-panel {
-    background-color: var(--surface-banner);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    padding: 16px;
     display: flex;
     flex-direction: column;
     gap: 12px;

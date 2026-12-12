@@ -84,8 +84,8 @@
 
 <style>
   .result-card {
-    background-color: var(--surface-banner);
-    border: 1px solid var(--border-subtle);
+    background-color: transparent;
+    border: 1px solid transparent;
     border-radius: var(--radius-sm);
     padding: 16px 18px;
     display: flex;
@@ -175,8 +175,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding-top: 8px;
-    border-top: 1px solid var(--border-subtle);
+    padding-top: 6px;
   }
 
   .badges {

@@ -342,7 +342,7 @@
   .relations-page {
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 24px;
   }
 
   .relations-toolbar {
@@ -351,8 +351,6 @@
     justify-content: space-between;
     align-items: flex-end;
     gap: 14px 20px;
-    padding-bottom: 14px;
-    border-bottom: 1px solid var(--border-subtle);
   }
 
   .toolbar-title h1 {

@@ -378,9 +378,7 @@
   }
 
   .doc-header {
-    padding-bottom: 16px;
-    margin-bottom: 22px;
-    border-bottom: 1px solid var(--border-subtle);
+    margin-bottom: 28px;
     display: flex;
     flex-direction: column;
     gap: 10px;

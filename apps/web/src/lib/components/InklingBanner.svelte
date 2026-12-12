@@ -151,8 +151,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px 12px;
-    padding-top: 20px;
-    border-top: 1px solid var(--border-subtle);
+    padding-top: 16px;
     font-family: var(--font-mono);
     font-size: 0.78125rem;
     color: var(--ink-muted);

@@ -353,7 +353,6 @@
 
   .status-art {
     display: flex;
-    border-left: 1px solid var(--border-subtle);
     overflow: hidden;
   }
 
@@ -457,11 +456,6 @@
 
     .status-copy {
       padding: 20px;
-    }
-
-    .status-art {
-      border-left: 0;
-      border-top: 1px solid var(--border-subtle);
     }
 
     .telemetry-grid {

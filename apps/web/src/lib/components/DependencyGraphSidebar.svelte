@@ -754,13 +754,9 @@
     top: calc(var(--header-height) + 16px);
     max-height: calc(100vh - var(--header-height) - 32px);
     overflow-y: auto;
-    background-color: var(--surface-banner);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    padding: 14px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 14px;
     min-width: 0;
   }
 
@@ -1077,7 +1073,6 @@
   .empty-hint {
     padding: 10px 12px;
     background-color: var(--surface-panel);
-    border-top: 1px solid var(--border-subtle);
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -1108,7 +1103,6 @@
     margin: 0;
     padding: 7px 10px;
     background-color: var(--surface-panel);
-    border-top: 1px solid var(--border-subtle);
     font-family: var(--font-mono);
     font-size: 0.72rem;
     color: var(--status-warning);
@@ -1235,10 +1229,9 @@
   }
 
   .directory-body {
-    border-top: 1px solid var(--border-subtle);
     max-height: 260px;
     overflow-y: auto;
-    padding: 8px 10px;
+    padding: 6px 10px 10px;
     display: flex;
     flex-direction: column;
     gap: 10px;

@@ -351,8 +351,7 @@
   }
 
   .pipeline-notes {
-    padding-top: 14px;
-    border-top: 1px solid var(--border-subtle);
+    padding-top: 16px;
     color: var(--ink-secondary);
     font-size: 0.88rem;
   }
@@ -376,7 +375,6 @@
     align-items: center;
     gap: 8px;
     padding-top: 10px;
-    border-top: 1px solid var(--border-subtle);
     font-family: var(--font-mono);
     font-size: 0.76rem;
   }

@@ -200,20 +200,13 @@
     margin: 0;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 12px;
   }
 
   .meta-row {
     display: flex;
     flex-direction: column;
     gap: 2px;
-    padding-bottom: 8px;
-    border-bottom: 1px solid var(--border-subtle);
-  }
-
-  .meta-row:last-child {
-    border-bottom: 0;
-    padding-bottom: 0;
   }
 
   dt {
