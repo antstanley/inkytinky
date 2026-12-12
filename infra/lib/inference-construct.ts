@@ -69,7 +69,7 @@ const ECR_REGISTRY_HOST_REGEX = /^(\d{12})\.dkr\.ecr\.([a-z0-9-]+)\.amazonaws\.c
 
 /**
  * Splits a validated ECR image URI into account, region, repository name, and tag/digest for
- * `DockerImageCode.fromEcr` so exact registry coordinates are preserved in environment-agnostic stacks.
+ * `DockerImageCode.fromEcr` so the registry's own account and region are kept, not the stack's.
  */
 function parseEcrImageUri(imageUri: string): ParsedEcrImageUri {
   const slashIdx = imageUri.indexOf('/');
@@ -201,8 +201,16 @@ export class InferenceConstruct extends Construct {
       throw new Error('InferenceConstruct requires config.inferenceImageUri');
     }
 
+    // INFERENCE_LOGS_IPV6_CIDR is routable to CloudWatch Logs in one region only. An
+    // environment-agnostic stack hides its region until deploy, where a wrong one would drop
+    // function logs without failing, so the region must be known and correct at synth time.
     const { region } = Stack.of(this);
-    if (!Token.isUnresolved(region) && region !== INFERENCE_LOGS_IPV6_REGION) {
+    if (Token.isUnresolved(region)) {
+      throw new Error(
+        `InferenceConstruct needs an explicit stack env (account and region): its logs route is valid only in ${INFERENCE_LOGS_IPV6_REGION}`,
+      );
+    }
+    if (region !== INFERENCE_LOGS_IPV6_REGION) {
       throw new Error(
         `InferenceConstruct supports only ${INFERENCE_LOGS_IPV6_REGION} (got ${region}): update INFERENCE_LOGS_IPV6_CIDR for other regions`,
       );

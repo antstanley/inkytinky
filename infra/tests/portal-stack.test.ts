@@ -775,6 +775,10 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
           env: { account: '977033859625', region: 'eu-west-1' },
         }),
     ).toThrow(/supports only us-east-1/);
+    // An environment-agnostic stack could be deployed to any region, so it is rejected too.
+    expect(() => new PortalStack(new App(), 'AgnosticRegionStack', { config })).toThrow(
+      /needs an explicit stack env/,
+    );
   });
 
   it('wires staging to prod shared GPU Lambda via IAM without provisioning duplicate GPU resources', () => {
@@ -828,7 +832,10 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
     expect(digestConfig.inferenceMemoryMib).toBe(16_384);
     expect(digestConfig.inferenceMemoryGibPerVcpu).toBe(4.0);
     const digestTemplate = Template.fromStack(
-      new PortalStack(digestApp, 'GpuMonoDigestStack', { config: digestConfig }),
+      new PortalStack(digestApp, 'GpuMonoDigestStack', {
+        config: digestConfig,
+        env: { account: '977033859625', region: 'us-east-1' },
+      }),
     );
     digestTemplate.hasResourceProperties('AWS::Lambda::Function', {
       FunctionName: 'inky-lambda-gpu-prod',
