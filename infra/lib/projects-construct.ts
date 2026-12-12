@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Duration, RemovalPolicy, Size } from 'aws-cdk-lib';
+import { Duration, IgnoreMode, RemovalPolicy, Size } from 'aws-cdk-lib';
 import {
   AttributeType,
   BillingMode,
@@ -241,32 +241,15 @@ function createAssessorFunction(
       ephemeralStorageSize: Size.mebibytes(PROJECT_ASSESS_EPHEMERAL_STORAGE_MIB),
       timeout: Duration.seconds(PROJECT_ASSESS_LAMBDA_TIMEOUT_SECONDS),
       code: DockerImageCode.fromImageAsset(config.projectAssessorImageDir, {
-        file: 'services/project-assessor/Dockerfile',
+        file: 'crates/project-assessor-lambda/Dockerfile',
         platform: Platform.LINUX_ARM64,
+        ignoreMode: IgnoreMode.DOCKER,
         exclude: [
-          '.git',
-          '.jj',
-          '.github',
-          '.changeset',
-          '.dev-local',
-          'target',
-          'node_modules',
-          'notes',
-          'apps',
-          'crates',
-          'infra',
-          'scripts',
-          'vendor',
-          '.specs',
-          'README.md',
-          'Cargo.toml',
-          'Cargo.lock',
-          'package.json',
-          'pnpm-lock.yaml',
-          'pnpm-workspace.yaml',
-          '.gitignore',
-          '**/__pycache__',
-          '**/*.pyc',
+          '**',
+          '!crates/project-assessor-lambda/Dockerfile',
+          '!config/project-taxonomy.json',
+          '!config/project-page-template.md',
+          '!target/lambda/project-assessor-lambda/bootstrap',
         ],
       }),
       environment,

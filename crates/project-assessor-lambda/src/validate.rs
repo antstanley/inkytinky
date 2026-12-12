@@ -1,0 +1,1088 @@
+//! Deterministic OKF v0.2 project page validation, curated taxonomy normalization,
+//! `ProjectAssessMessage` hygiene, and `nanus v0.1.0` runtime configuration.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
+
+use portal_types::{
+    AssessmentOutput, ContentHash, CorpusPath, InklingRelevance, ProjectArchitecture,
+    ProjectAssessMessage, ProjectTaxonomy, TaxonomyKind,
+};
+use serde_json::Value;
+use thiserror::Error;
+
+/// Maximum OKF Markdown byte size (`4 MiB`).
+pub const CORPUS_DOCUMENT_BYTES_MAX: usize = 4_194_304;
+/// Maximum normalized items per taxonomy dimension (technique / feature / method).
+pub const PROJECT_DIMENSION_ITEMS_MAX: usize = 32;
+/// Maximum verified research references persisted per project.
+pub const PROJECT_RESEARCH_REFS_MAX: usize = 64;
+/// Minimum allowed `nanus` timeout in seconds.
+pub const NANUS_TIMEOUT_SECONDS_MIN: u64 = 30;
+/// Maximum allowed `nanus` timeout in seconds.
+pub const NANUS_TIMEOUT_SECONDS_MAX: u64 = 840;
+/// Default `nanus` timeout for external LLM providers.
+pub const NANUS_DEFAULT_TIMEOUT_SECONDS: u64 = 720;
+/// Default `nanus` timeout for GPU Lambda inference runs.
+pub const NANUS_DEFAULT_GPU_TIMEOUT_SECONDS: u64 = 780;
+/// Default `nanus` context budget for GPU Lambda inference runs (`128 KiB` tokens).
+pub const NANUS_DEFAULT_GPU_CONTEXT_BUDGET: u32 = 131_072;
+/// Default `nanus` `max_tokens` for GPU Lambda inference runs (avoids `inky-lambda`'s 256 fallback).
+pub const NANUS_DEFAULT_GPU_MAX_TOKENS: u32 = 8_192;
+
+const BUILTIN_PROVIDERS: [&str; 5] = ["deepseek", "zai", "anthropic", "openai", "inception"];
+const ALLOWED_CLONE_HOSTS: [&str; 5] = [
+    "github.com",
+    "gitlab.com",
+    "bitbucket.org",
+    "tangled.org",
+    "tangled.sh",
+];
+const REQUIRED_OKF_SECTIONS: [&str; 5] = [
+    "## Overview & Architecture",
+    "## Techniques, Methods & Corpus Links",
+    "## Performance Benchmarks",
+    "## Correctness & Evaluation",
+    "## Quick Start & Usage",
+];
+
+/// Validation and configuration errors returned before touching `/tmp`, `git`, S3, or `DynamoDB`.
+#[derive(Debug, Error)]
+pub enum ValidationError {
+    /// Invalid configuration or runtime parameter.
+    #[error("{0}")]
+    InvalidInput(String),
+    /// Invalid taxonomy manifest JSON or unsupported schema version.
+    #[error("invalid taxonomy manifest: {0}")]
+    InvalidTaxonomy(String),
+    /// Invalid OKF v0.2 Markdown document.
+    #[error("invalid OKF v0.2 markdown: {0}")]
+    InvalidMarkdown(String),
+    /// Invalid `AssessmentOutput` JSON emitted by `nanus`.
+    #[error("invalid AssessmentOutput: {0}")]
+    InvalidAssessmentOutput(String),
+}
+
+/// Configurable LLM backend settings for invoking `nanus v0.1.0`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NanusRuntimeConfig {
+    /// Provider name (built-in or custom OpenAI-compatible).
+    pub provider: String,
+    /// Model identifier passed to `nanus`.
+    pub model: String,
+    /// Optional explicit OpenAI/Anthropic base URL.
+    pub base_url: Option<String>,
+    /// Path or binary name for the `nanus` executable.
+    pub binary: String,
+    /// Subprocess wall-clock timeout in seconds (`30..=840`).
+    pub timeout_seconds: u64,
+    /// `nanus` context mode (`managed` or `legacy`).
+    pub context_mode: String,
+    /// Whether custom `OpenAI` providers request `stream_options.include_usage`.
+    pub stream_usage: bool,
+    /// Optional `nanus` context budget in estimated tokens.
+    pub context_budget: Option<u32>,
+    /// Optional `max_tokens` sent per completion turn.
+    pub max_tokens: Option<u32>,
+    /// Published GPU Lambda ARN (`...:$LATEST.PUBLISHED`) when routing through the loopback proxy.
+    pub inference_lambda_arn: Option<String>,
+    /// Whether the loopback proxy uses `InvokeWithResponseStream` (`true`) or buffered `Invoke` (`false`).
+    pub inference_streaming: bool,
+}
+
+impl NanusRuntimeConfig {
+    /// Returns `true` when `provider` maps to a `[providers.<name>]` table in `nanus-config.toml`.
+    #[must_use]
+    pub fn is_custom_provider(&self) -> bool {
+        !BUILTIN_PROVIDERS.contains(&self.provider.as_str())
+    }
+
+    /// Returns `true` when `nanus` routes through the in-process IAM Lambda loopback proxy.
+    #[must_use]
+    pub const fn uses_gpu_lambda_proxy(&self) -> bool {
+        self.inference_lambda_arn.is_some()
+    }
+}
+
+/// Derives `nanus v0.1.0`'s fallback credential env var (`<NAME>_API_KEY`).
+#[must_use]
+pub fn nanus_credential_env_var(provider: &str) -> String {
+    let prefix: String = provider
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{prefix}_API_KEY")
+}
+
+/// Validates a `ProjectAssessMessage` before creating `/tmp/work/<run_id>` or invoking `git`.
+pub fn validate_assess_message(msg: &ProjectAssessMessage) -> Result<(), ValidationError> {
+    if !is_valid_run_id(&msg.run_id) {
+        return Err(ValidationError::InvalidInput(
+            "Invalid run_id in assessment message".to_owned(),
+        ));
+    }
+    let clone_url = msg.clone_url.as_str();
+    let Some(after_scheme) = clone_url.strip_prefix("https://") else {
+        return Err(ValidationError::InvalidInput(
+            "clone_url must use https://".to_owned(),
+        ));
+    };
+    let host = after_scheme
+        .split_once('/')
+        .map_or(after_scheme, |(h, _)| h)
+        .to_ascii_lowercase();
+    let has_forbidden = clone_url
+        .chars()
+        .any(|ch| matches!(ch, '?' | '#' | '\\') || (ch as u32) <= 0x20 || (ch as u32) == 0x7F);
+    if !ALLOWED_CLONE_HOSTS.contains(&host.as_str()) || has_forbidden {
+        return Err(ValidationError::InvalidInput(format!(
+            "Disallowed or unsafe clone_url host: {host:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// Loads and validates `nanus v0.1.0` configuration from a key-value environment map.
+#[allow(clippy::too_many_lines)]
+pub fn load_nanus_config_from<F>(get_env: F) -> Result<NanusRuntimeConfig, ValidationError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let provider = get_env("NANUS_PROVIDER")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "anthropic".to_owned());
+    let model = get_env("NANUS_MODEL")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "claude-sonnet-4-20250514".to_owned());
+    let base_url = get_env("NANUS_BASE_URL")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    let inference_lambda_arn = get_env("NANUS_INFERENCE_LAMBDA_ARN")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+
+    if let Some(ref arn) = inference_lambda_arn
+        && !is_valid_published_lambda_arn(arn)
+    {
+        return Err(ValidationError::InvalidInput(
+            "NANUS_INFERENCE_LAMBDA_ARN must be a published Lambda ARN ending in :$LATEST.PUBLISHED"
+                .to_owned(),
+        ));
+    }
+
+    let inference_streaming =
+        parse_bool_env(get_env("NANUS_INFERENCE_STREAMING").as_deref(), true)?;
+    let binary = get_env("NANUS_BIN")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "nanus".to_owned());
+
+    let default_timeout = if inference_lambda_arn.is_some() {
+        NANUS_DEFAULT_GPU_TIMEOUT_SECONDS
+    } else {
+        NANUS_DEFAULT_TIMEOUT_SECONDS
+    };
+    let timeout_seconds = match get_env("NANUS_TIMEOUT_SECONDS")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+    {
+        Some(raw) => raw.parse::<u64>().map_err(|_| {
+            ValidationError::InvalidInput(format!("Invalid NANUS_TIMEOUT_SECONDS: {raw:?}"))
+        })?,
+        None => default_timeout,
+    };
+    if !(NANUS_TIMEOUT_SECONDS_MIN..=NANUS_TIMEOUT_SECONDS_MAX).contains(&timeout_seconds) {
+        return Err(ValidationError::InvalidInput(format!(
+            "NANUS_TIMEOUT_SECONDS {timeout_seconds} outside {NANUS_TIMEOUT_SECONDS_MIN}..={NANUS_TIMEOUT_SECONDS_MAX}"
+        )));
+    }
+
+    let is_custom = !BUILTIN_PROVIDERS.contains(&provider.as_str());
+    let default_context_mode = if is_custom { "legacy" } else { "managed" };
+    let context_mode = get_env("NANUS_CONTEXT_MODE")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| default_context_mode.to_owned());
+    if !matches!(context_mode.as_str(), "managed" | "legacy") {
+        return Err(ValidationError::InvalidInput(format!(
+            "NANUS_CONTEXT_MODE {context_mode:?} must be 'managed' or 'legacy'"
+        )));
+    }
+
+    let stream_usage = parse_bool_env(get_env("NANUS_STREAM_USAGE").as_deref(), true)?;
+    let mut context_budget = parse_optional_positive_u32(
+        get_env("NANUS_CONTEXT_BUDGET").as_deref(),
+        "NANUS_CONTEXT_BUDGET",
+    )?;
+    if context_budget.is_none() && inference_lambda_arn.is_some() {
+        context_budget = Some(NANUS_DEFAULT_GPU_CONTEXT_BUDGET);
+    }
+    let mut max_tokens =
+        parse_optional_positive_u32(get_env("NANUS_MAX_TOKENS").as_deref(), "NANUS_MAX_TOKENS")?;
+    if max_tokens.is_none() && inference_lambda_arn.is_some() {
+        max_tokens = Some(NANUS_DEFAULT_GPU_MAX_TOKENS);
+    }
+
+    if has_control_chars(&model) {
+        return Err(ValidationError::InvalidInput(
+            "NANUS_MODEL must not contain control characters".to_owned(),
+        ));
+    }
+
+    if is_custom {
+        if !is_valid_custom_provider_name(&provider) {
+            return Err(ValidationError::InvalidInput(format!(
+                "Custom NANUS_PROVIDER {provider:?} must match ^[a-z0-9][a-z0-9_-]{{0,63}}$"
+            )));
+        }
+        let allow_omitted_base_url = inference_lambda_arn.is_some() && provider == "inkling-2-mini";
+        match base_url.as_deref() {
+            None if !allow_omitted_base_url => {
+                return Err(ValidationError::InvalidInput(format!(
+                    "Custom openai-chat-completions provider {provider:?} requires an http:// or https:// NANUS_BASE_URL"
+                )));
+            }
+            Some(url) if !(url.starts_with("http://") || url.starts_with("https://")) => {
+                return Err(ValidationError::InvalidInput(format!(
+                    "Custom openai-chat-completions provider {provider:?} requires an http:// or https:// NANUS_BASE_URL"
+                )));
+            }
+            _ => {}
+        }
+    } else {
+        if inference_lambda_arn.is_some() {
+            return Err(ValidationError::InvalidInput(format!(
+                "NANUS_INFERENCE_LAMBDA_ARN requires a custom OpenAI-compatible provider (e.g. 'inkling-2-mini'), not built-in {provider:?}"
+            )));
+        }
+        if let Some(ref url) = base_url
+            && !(url.starts_with("http://") || url.starts_with("https://"))
+        {
+            return Err(ValidationError::InvalidInput(
+                "NANUS_BASE_URL must start with http:// or https://".to_owned(),
+            ));
+        }
+    }
+
+    Ok(NanusRuntimeConfig {
+        provider,
+        model,
+        base_url,
+        binary,
+        timeout_seconds,
+        context_mode,
+        stream_usage,
+        context_budget,
+        max_tokens,
+        inference_lambda_arn,
+        inference_streaming,
+    })
+}
+
+/// Loads `NanusRuntimeConfig` from process environment variables.
+pub fn load_nanus_config() -> Result<NanusRuntimeConfig, ValidationError> {
+    load_nanus_config_from(|key| std::env::var(key).ok())
+}
+
+/// Renders a `config_version = 1` TOML config file for `nanus v0.1.0`.
+pub fn render_nanus_config_toml(
+    cfg: &NanusRuntimeConfig,
+    workspace_root: &Path,
+    nanus_home: &Path,
+) -> Result<String, ValidationError> {
+    let mut lines = vec![
+        "config_version = 1".to_owned(),
+        format!("provider = {}", toml_str(&cfg.provider)?),
+        format!("model = {}", toml_str(&cfg.model)?),
+        format!(
+            "workspace_root = {}",
+            toml_str(&workspace_root.to_string_lossy())?
+        ),
+        format!("home = {}", toml_str(&nanus_home.to_string_lossy())?),
+        "sandbox_mode = \"workspace_write\"".to_owned(),
+        "approval_policy = \"per_call\"".to_owned(),
+        "remember_selection = false".to_owned(),
+    ];
+
+    if cfg.is_custom_provider() {
+        let Some(ref base_url) = cfg.base_url else {
+            return Err(ValidationError::InvalidInput(
+                "Custom provider requires base_url before rendering nanus-config.toml".to_owned(),
+            ));
+        };
+        lines.push(String::new());
+        lines.push(format!("[providers.{}]", cfg.provider));
+        lines.push("type = \"openai-chat-completions\"".to_owned());
+        lines.push(format!("base_url = {}", toml_str(base_url)?));
+        lines.push(format!("model = {}", toml_str(&cfg.model)?));
+        lines.push(format!(
+            "stream_usage = {}",
+            if cfg.stream_usage { "true" } else { "false" }
+        ));
+        if let Some(max_tokens) = cfg.max_tokens {
+            lines.push(format!("max_tokens = {max_tokens}"));
+        }
+        if let Some(budget) = cfg.context_budget {
+            lines.push(format!("context_budget = {budget}"));
+        }
+    } else {
+        if let Some(ref base_url) = cfg.base_url {
+            lines.push(format!("base_url = {}", toml_str(base_url)?));
+        }
+        if let Some(max_tokens) = cfg.max_tokens {
+            lines.push(format!("max_tokens = {max_tokens}"));
+        }
+        if let Some(budget) = cfg.context_budget {
+            lines.push(format!("context_budget = {budget}"));
+        }
+    }
+
+    Ok(format!("{}\n", lines.join("\n")))
+}
+
+/// Builds the exact `nanus v0.1.0` CLI argument list (excluding binary name) for one-shot assessment.
+#[must_use]
+pub fn build_nanus_args(cfg: &NanusRuntimeConfig, config_path: &Path, prompt: &str) -> Vec<String> {
+    vec![
+        "--config".to_owned(),
+        config_path.to_string_lossy().into_owned(),
+        "run".to_owned(),
+        "--context-mode".to_owned(),
+        cfg.context_mode.clone(),
+        "--".to_owned(),
+        prompt.to_owned(),
+    ]
+}
+
+/// Normalizes arbitrary text into a lowercase kebab-case taxonomy lookup key.
+#[must_use]
+pub fn normalize_kebab(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_hyphen = true;
+    for ch in raw.trim().chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
+            out.push(lower);
+            prev_hyphen = false;
+        } else if !prev_hyphen {
+            out.push('-');
+            prev_hyphen = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+/// Curated taxonomy normalizer backed by `config/project-taxonomy.json`.
+#[derive(Debug, Clone)]
+pub struct TaxonomyNormalizer {
+    corpus_paths: HashMap<(TaxonomyKind, String), CorpusPath>,
+    aliases: HashMap<(TaxonomyKind, String), String>,
+}
+
+impl TaxonomyNormalizer {
+    /// Builds a [`TaxonomyNormalizer`] from a validated [`ProjectTaxonomy`].
+    pub fn from_taxonomy(taxonomy: &ProjectTaxonomy) -> Result<Self, ValidationError> {
+        if taxonomy.schema_version != 1 {
+            return Err(ValidationError::InvalidTaxonomy(format!(
+                "unsupported schema_version {}",
+                taxonomy.schema_version
+            )));
+        }
+        let mut corpus_paths = HashMap::new();
+        let mut aliases = HashMap::new();
+        for term in &taxonomy.terms {
+            let canonical = normalize_kebab(&term.id);
+            if canonical.is_empty() {
+                continue;
+            }
+            if let Some(ref path) = term.corpus_path {
+                corpus_paths.insert((term.kind, canonical.clone()), path.clone());
+            }
+            aliases.insert((term.kind, canonical.clone()), canonical.clone());
+            let norm_label = normalize_kebab(&term.label);
+            if !norm_label.is_empty() {
+                aliases.insert((term.kind, norm_label), canonical.clone());
+            }
+            for alias in &term.aliases {
+                let norm_alias = normalize_kebab(alias);
+                if !norm_alias.is_empty() {
+                    aliases.insert((term.kind, norm_alias), canonical.clone());
+                }
+            }
+        }
+        Ok(Self {
+            corpus_paths,
+            aliases,
+        })
+    }
+
+    /// Parses a `config/project-taxonomy.json` string into a [`TaxonomyNormalizer`].
+    pub fn from_json_str(raw: &str) -> Result<Self, ValidationError> {
+        let taxonomy: ProjectTaxonomy = serde_json::from_str(raw)
+            .map_err(|err| ValidationError::InvalidTaxonomy(err.to_string()))?;
+        Self::from_taxonomy(&taxonomy)
+    }
+
+    /// Normalizes a list of raw strings into sorted, deduplicated canonical kebab-case IDs.
+    #[must_use]
+    pub fn normalize_list(&self, kind: TaxonomyKind, items: &[String]) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        for raw in items {
+            let key = normalize_kebab(raw);
+            if key.is_empty() {
+                continue;
+            }
+            let canonical = self
+                .aliases
+                .get(&(kind, key.clone()))
+                .cloned()
+                .unwrap_or(key);
+            seen.insert(canonical);
+        }
+        seen.into_iter().take(PROJECT_DIMENSION_ITEMS_MAX).collect()
+    }
+
+    /// Looks up the canonical corpus path linked to a normalized term ID, if any.
+    #[must_use]
+    pub fn corpus_path_for(&self, kind: TaxonomyKind, term_id: &str) -> Option<&CorpusPath> {
+        self.corpus_paths.get(&(kind, normalize_kebab(term_id)))
+    }
+}
+
+/// Validates and normalizes `nanus`'s untrusted `assessment.json` against canonical bounds and taxonomy.
+#[allow(clippy::too_many_lines)]
+pub fn validate_assessment_output<S: std::hash::BuildHasher>(
+    raw: &Value,
+    taxonomy: &TaxonomyNormalizer,
+    known_corpus_paths: Option<&HashSet<String, S>>,
+) -> Result<AssessmentOutput, ValidationError> {
+    let Some(obj) = raw.as_object() else {
+        return Err(ValidationError::InvalidAssessmentOutput(
+            "AssessmentOutput must be a JSON object".to_owned(),
+        ));
+    };
+
+    let display_name = obj
+        .get("display_name")
+        .and_then(Value::as_str)
+        .map_or("", str::trim);
+    let summary = obj
+        .get("summary")
+        .and_then(Value::as_str)
+        .map_or("", str::trim);
+    if display_name.is_empty() || summary.is_empty() {
+        return Err(ValidationError::InvalidAssessmentOutput(
+            "AssessmentOutput requires non-empty display_name and summary".to_owned(),
+        ));
+    }
+
+    let raw_arches = coerce_string_list(obj.get("architectures"), "architectures")?;
+    let mut normalized_arches = BTreeSet::new();
+    for entry in &raw_arches {
+        if let Some(arch) = ProjectArchitecture::parse_str(entry) {
+            normalized_arches.insert(arch);
+        }
+    }
+    let architectures = if normalized_arches.is_empty() {
+        vec![ProjectArchitecture::Other]
+    } else {
+        normalized_arches.into_iter().collect()
+    };
+
+    let techniques = taxonomy.normalize_list(
+        TaxonomyKind::Technique,
+        &coerce_string_list(obj.get("techniques"), "techniques")?,
+    );
+    let features = taxonomy.normalize_list(
+        TaxonomyKind::Feature,
+        &coerce_string_list(obj.get("features"), "features")?,
+    );
+    let methods = taxonomy.normalize_list(
+        TaxonomyKind::Method,
+        &coerce_string_list(obj.get("methods"), "methods")?,
+    );
+
+    let mut ref_set = BTreeSet::new();
+    for candidate in coerce_string_list(obj.get("research_refs"), "research_refs")? {
+        let trimmed = candidate.trim();
+        if let Ok(path) = CorpusPath::parse(trimmed.to_owned())
+            && known_corpus_paths.is_none_or(|known| known.contains(path.as_str()))
+        {
+            ref_set.insert(path);
+        }
+    }
+    for (kind, ids) in [
+        (TaxonomyKind::Technique, &techniques),
+        (TaxonomyKind::Feature, &features),
+        (TaxonomyKind::Method, &methods),
+    ] {
+        for term_id in ids {
+            if let Some(linked) = taxonomy.corpus_path_for(kind, term_id)
+                && known_corpus_paths.is_none_or(|known| known.contains(linked.as_str()))
+            {
+                ref_set.insert(linked.clone());
+            }
+        }
+    }
+    let research_refs: Vec<CorpusPath> = ref_set
+        .into_iter()
+        .take(PROJECT_RESEARCH_REFS_MAX)
+        .collect();
+
+    let inkling_relevance = match obj
+        .get("inkling_relevance")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("high") => InklingRelevance::High,
+        Some("low") => InklingRelevance::Low,
+        _ => InklingRelevance::Medium,
+    };
+
+    let primary_language = obj
+        .get("primary_language")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let license = obj
+        .get("license")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    Ok(AssessmentOutput {
+        display_name: display_name.to_owned(),
+        summary: summary.to_owned(),
+        architectures,
+        techniques,
+        features,
+        methods,
+        research_refs,
+        primary_language,
+        license,
+        inkling_relevance,
+    })
+}
+
+/// Verifies generated OKF v0.2 project Markdown frontmatter, required sections, and byte ceiling.
+pub fn validate_okf_project_markdown(markdown: &str) -> Result<Vec<u8>, ValidationError> {
+    let encoded = markdown.as_bytes();
+    if encoded.is_empty() || encoded.len() > CORPUS_DOCUMENT_BYTES_MAX {
+        return Err(ValidationError::InvalidMarkdown(format!(
+            "OKF project markdown size {} outside 1..={CORPUS_DOCUMENT_BYTES_MAX}",
+            encoded.len()
+        )));
+    }
+    let normalized = markdown.replace("\r\n", "\n");
+    let Some(after_open) = normalized.strip_prefix("---\n") else {
+        return Err(ValidationError::InvalidMarkdown(
+            "OKF v0.2 document must start with YAML frontmatter '---'".to_owned(),
+        ));
+    };
+    let Some((frontmatter, body)) = after_open.split_once("\n---\n") else {
+        return Err(ValidationError::InvalidMarkdown(
+            "OKF v0.2 frontmatter missing closing '---'".to_owned(),
+        ));
+    };
+
+    for required_field in ["type:", "title:", "resource:"] {
+        let present = frontmatter.lines().any(|line| {
+            line.strip_prefix(required_field)
+                .is_some_and(|rest| !rest.trim().is_empty())
+        });
+        if !present {
+            return Err(ValidationError::InvalidMarkdown(format!(
+                "OKF v0.2 frontmatter missing required field '{required_field}'"
+            )));
+        }
+    }
+
+    if body.trim().chars().count() < 200 {
+        return Err(ValidationError::InvalidMarkdown(
+            "OKF v0.2 document body is unexpectedly short (minimum 200 chars)".to_owned(),
+        ));
+    }
+
+    for section in REQUIRED_OKF_SECTIONS {
+        let found = body.lines().any(|line| line.trim_end() == section);
+        if !found {
+            return Err(ValidationError::InvalidMarkdown(format!(
+                "OKF v0.2 project page missing required section '{section}'"
+            )));
+        }
+    }
+
+    Ok(encoded.to_vec())
+}
+
+/// Computes an algorithm-qualified BLAKE3 digest (`blake3:<64-hex>`) matching `portal_types::ContentHash`.
+pub fn compute_blake3_content_hash(payload: &[u8]) -> Result<ContentHash, ValidationError> {
+    let hex = blake3::hash(payload).to_hex();
+    ContentHash::parse(format!("blake3:{hex}"))
+        .map_err(|err| ValidationError::InvalidInput(err.to_string()))
+}
+
+fn coerce_string_list(
+    raw_value: Option<&Value>,
+    field_name: &str,
+) -> Result<Vec<String>, ValidationError> {
+    let Some(val) = raw_value else {
+        return Ok(Vec::new());
+    };
+    if val.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(arr) = val.as_array() else {
+        return Err(ValidationError::InvalidAssessmentOutput(format!(
+            "AssessmentOutput field {field_name:?} must be a JSON array"
+        )));
+    };
+    Ok(arr
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+fn parse_bool_env(raw: Option<&str>, default: bool) -> Result<bool, ValidationError> {
+    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(default);
+    };
+    match val.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => Err(ValidationError::InvalidInput(format!(
+            "Invalid boolean environment value: {val:?}"
+        ))),
+    }
+}
+
+fn parse_optional_positive_u32(
+    raw: Option<&str>,
+    name: &str,
+) -> Result<Option<u32>, ValidationError> {
+    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let parsed = val.parse::<u32>().map_err(|_| {
+        ValidationError::InvalidInput(format!("{name} must be a positive integer, got {val:?}"))
+    })?;
+    if parsed == 0 {
+        return Err(ValidationError::InvalidInput(format!(
+            "{name} must be >= 1, got 0"
+        )));
+    }
+    Ok(Some(parsed))
+}
+
+fn has_control_chars(s: &str) -> bool {
+    s.chars()
+        .any(|ch| (ch as u32) < 0x20 || (ch as u32) == 0x7F)
+}
+
+fn toml_str(value: &str) -> Result<String, ValidationError> {
+    if has_control_chars(value) {
+        return Err(ValidationError::InvalidInput(format!(
+            "TOML string must not contain control characters: {value:?}"
+        )));
+    }
+    serde_json::to_string(value).map_err(|err| ValidationError::InvalidInput(err.to_string()))
+}
+
+fn is_valid_run_id(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || bytes.len() > 128 {
+        return false;
+    }
+    bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn is_valid_custom_provider_name(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+fn is_valid_published_lambda_arn(arn: &str) -> bool {
+    let Some(rest) = arn.strip_prefix("arn:aws:lambda:") else {
+        return false;
+    };
+    let Some(without_suffix) = rest.strip_suffix(":$LATEST.PUBLISHED") else {
+        return false;
+    };
+    let mut parts = without_suffix.split(':');
+    let Some(region) = parts.next() else {
+        return false;
+    };
+    let Some(account) = parts.next() else {
+        return false;
+    };
+    let Some(kind) = parts.next() else {
+        return false;
+    };
+    let Some(func_name) = parts.next() else {
+        return false;
+    };
+    if parts.next().is_some() {
+        return false;
+    }
+    !region.is_empty()
+        && region
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && account.len() == 12
+        && account.bytes().all(|b| b.is_ascii_digit())
+        && kind == "function"
+        && !func_name.is_empty()
+        && func_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use portal_types::{
+        AbsoluteUrl, AssessmentTrigger, GitCommitSha, ProjectForge, ProjectSlug, Timestamp,
+    };
+    use std::path::PathBuf;
+
+    fn load_repo_taxonomy() -> TaxonomyNormalizer {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config/project-taxonomy.json");
+        let raw = std::fs::read_to_string(&path).unwrap();
+        TaxonomyNormalizer::from_json_str(&raw).unwrap()
+    }
+
+    #[test]
+    fn normalizes_aliases_and_strips_hallucinated_corpus_paths() {
+        let taxonomy = load_repo_taxonomy();
+        let known: HashSet<String> = [
+            "notes/article/inkling-ikv.md",
+            "notes/web/inkling-model-card.md",
+            "notes/web/nvidia-matmul.md",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let raw = serde_json::json!({
+            "display_name": "inky-lambda",
+            "summary": "Hand-fused Rust + CUDA engine for Inkling 2 Mini on Lambda Managed GPU.",
+            "architectures": ["CUDA", "apple-silicon", "wgpu", "hip", "invalid_arch"],
+            "techniques": ["IKV", "Walsh-Hadamard", "custom CUDA"],
+            "features": ["Lambda GPU"],
+            "methods": ["MoE"],
+            "research_refs": [
+                "notes/article/inkling-ikv.md",
+                "notes/papers/hallucinated-paper.md",
+                "../escape.md"
+            ],
+            "primary_language": " Rust ",
+            "license": " MIT ",
+            "inkling_relevance": "high"
+        });
+        let out = validate_assessment_output(&raw, &taxonomy, Some(&known)).unwrap();
+        assert_eq!(
+            out.architectures,
+            vec![
+                ProjectArchitecture::Cuda,
+                ProjectArchitecture::Metal,
+                ProjectArchitecture::Webgpu,
+                ProjectArchitecture::Rocm,
+            ]
+        );
+        assert_eq!(
+            out.techniques,
+            vec!["fused-cuda-kernels", "kv-cartridges", "sparse-kv-paging"]
+        );
+        assert_eq!(out.primary_language.as_deref(), Some("Rust"));
+        assert_eq!(out.license.as_deref(), Some("MIT"));
+        assert_eq!(out.inkling_relevance, InklingRelevance::High);
+        let refs: Vec<&str> = out.research_refs.iter().map(CorpusPath::as_str).collect();
+        assert!(refs.contains(&"notes/article/inkling-ikv.md"));
+        assert!(refs.contains(&"notes/web/nvidia-matmul.md"));
+        assert!(!refs.contains(&"notes/papers/hallucinated-paper.md"));
+    }
+
+    #[test]
+    fn validate_assessment_output_edge_cases_and_bounds() {
+        let taxonomy = load_repo_taxonomy();
+
+        assert!(
+            validate_assessment_output(
+                &serde_json::json!(["not-an-object"]),
+                &taxonomy,
+                None::<&HashSet<String>>
+            )
+            .is_err()
+        );
+        assert!(
+            validate_assessment_output(
+                &serde_json::json!({"display_name": " ", "summary": "ok"}),
+                &taxonomy,
+                None::<&HashSet<String>>
+            )
+            .is_err()
+        );
+        assert!(
+            validate_assessment_output(
+                &serde_json::json!({
+                    "display_name": "proj",
+                    "summary": "ok",
+                    "techniques": "not-an-array"
+                }),
+                &taxonomy,
+                None::<&HashSet<String>>
+            )
+            .is_err()
+        );
+
+        let many_techniques: Vec<String> = (0..50).map(|i| format!("tech-{i:02}")).collect();
+        let out = validate_assessment_output(
+            &serde_json::json!({
+                "display_name": "proj",
+                "summary": "summary",
+                "architectures": ["unknown"],
+                "techniques": many_techniques,
+                "inkling_relevance": "unknown-value"
+            }),
+            &taxonomy,
+            None::<&HashSet<String>>,
+        )
+        .unwrap();
+        assert_eq!(out.architectures, vec![ProjectArchitecture::Other]);
+        assert_eq!(out.techniques.len(), PROJECT_DIMENSION_ITEMS_MAX);
+        assert_eq!(out.inkling_relevance, InklingRelevance::Medium);
+    }
+
+    #[test]
+    fn validates_okf_frontmatter_sections_crlf_and_rejects_invalid() {
+        let valid_md = concat!(
+            "---\n",
+            "type: project\n",
+            "title: inky-lambda\n",
+            "resource: https://github.com/antstanley/inky-lambda\n",
+            "---\n\n",
+            "# inky-lambda\n\n",
+            "Hand-fused Rust and CUDA inference engine targeting Inkling 2 Mini on serverless GPUs.\n\n",
+            "## Overview & Architecture\n\nRust + CUDA runtime targeting AWS Lambda Managed GPU.\n\n",
+            "## Techniques, Methods & Corpus Links\n\nUses pre-processed KV cartridges and 4-bit KV.\n\n",
+            "## Performance Benchmarks\n\nTTFT drops from 10.7s to 123ms on L40S.\n\n",
+            "## Correctness & Evaluation\n\nValidated up to 476k tokens hidden-text retrieval.\n\n",
+            "## Quick Start & Usage\n\nRun cargo build --release.\n"
+        );
+        let bytes = validate_okf_project_markdown(valid_md).unwrap();
+        let hash = compute_blake3_content_hash(&bytes).unwrap();
+        assert!(hash.as_str().starts_with("blake3:"));
+        assert_eq!(hash.as_str().len(), 71);
+
+        // CRLF line endings are accepted.
+        let crlf_md = valid_md.replace('\n', "\r\n");
+        assert!(validate_okf_project_markdown(&crlf_md).is_ok());
+
+        // Missing frontmatter / closing delimiter / required fields / short body / missing section.
+        assert!(validate_okf_project_markdown("").is_err());
+        assert!(validate_okf_project_markdown("# No frontmatter").is_err());
+        assert!(validate_okf_project_markdown("---\ntype: project\ntitle: x\n").is_err());
+        assert!(
+            validate_okf_project_markdown(&valid_md.replace(
+                "resource: https://github.com/antstanley/inky-lambda",
+                "resource:   "
+            ))
+            .is_err()
+        );
+        assert!(
+            validate_okf_project_markdown(&valid_md.replace("## Quick Start & Usage", "## Other"))
+                .is_err()
+        );
+        assert!(
+            validate_okf_project_markdown(
+                "---\ntype: project\ntitle: stub\nresource: https://github.com/a/b\n---\n\nStub without sections."
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn gpu_lambda_proxy_defaults_toml_rendering_and_negative_configs() {
+        let gpu_arn =
+            "arn:aws:lambda:us-east-1:977033859625:function:inky-lambda-gpu-prod:$LATEST.PUBLISHED";
+        let env = HashMap::from([
+            ("NANUS_PROVIDER", "inkling-2-mini"),
+            ("NANUS_MODEL", "inkling-2-mini"),
+            ("NANUS_INFERENCE_LAMBDA_ARN", gpu_arn),
+        ]);
+        let cfg = load_nanus_config_from(|k| env.get(k).map(|v| (*v).to_owned())).unwrap();
+        assert!(cfg.uses_gpu_lambda_proxy());
+        assert!(cfg.is_custom_provider());
+        assert_eq!(cfg.context_mode, "legacy");
+        assert_eq!(cfg.context_budget, Some(NANUS_DEFAULT_GPU_CONTEXT_BUDGET));
+        assert_eq!(cfg.max_tokens, Some(NANUS_DEFAULT_GPU_MAX_TOKENS));
+        assert_eq!(cfg.timeout_seconds, NANUS_DEFAULT_GPU_TIMEOUT_SECONDS);
+        assert!(cfg.base_url.is_none());
+        assert_eq!(
+            nanus_credential_env_var(&cfg.provider),
+            "INKLING_2_MINI_API_KEY"
+        );
+        assert_eq!(nanus_credential_env_var("anthropic"), "ANTHROPIC_API_KEY");
+
+        // Rendering a custom provider without base_url fails cleanly.
+        assert!(
+            render_nanus_config_toml(&cfg, Path::new("/tmp/work/r1"), Path::new("/tmp/work/r1/h"))
+                .is_err()
+        );
+
+        let mut with_url = cfg.clone();
+        with_url.base_url = Some("http://127.0.0.1:43210/v1".to_owned());
+        let toml = render_nanus_config_toml(
+            &with_url,
+            Path::new("/tmp/work/r1"),
+            Path::new("/tmp/work/r1/nanus-home"),
+        )
+        .unwrap();
+        assert!(toml.contains("config_version = 1"));
+        assert!(toml.contains("[providers.inkling-2-mini]"));
+        assert!(toml.contains("type = \"openai-chat-completions\""));
+        assert!(toml.contains("base_url = \"http://127.0.0.1:43210/v1\""));
+        assert!(toml.contains("context_budget = 131072"));
+        assert!(toml.contains("max_tokens = 8192"));
+
+        // Built-in anthropic defaults & TOML (no [providers.*] table).
+        let builtin = load_nanus_config_from(|_| None).unwrap();
+        assert!(!builtin.is_custom_provider());
+        assert_eq!(builtin.context_mode, "managed");
+        let builtin_toml = render_nanus_config_toml(
+            &builtin,
+            Path::new("/tmp/work/r2"),
+            Path::new("/tmp/work/r2/h"),
+        )
+        .unwrap();
+        assert!(!builtin_toml.contains("[providers."));
+
+        // Control characters in model or workspace path are rejected.
+        let ctrl_model = HashMap::from([("NANUS_MODEL", "bad\nmodel")]);
+        assert!(load_nanus_config_from(|k| ctrl_model.get(k).map(|v| (*v).to_owned())).is_err());
+        assert!(
+            render_nanus_config_toml(
+                &builtin,
+                Path::new("/tmp/bad\npath"),
+                Path::new("/tmp/work/h")
+            )
+            .is_err()
+        );
+
+        // Negative config cases: unpublished ARN, built-in with GPU ARN, bad timeout, bad context_mode,
+        // zero budget, custom provider without base_url, non-http base_url.
+        for bad_env in [
+            HashMap::from([
+                ("NANUS_PROVIDER", "inkling-2-mini"),
+                (
+                    "NANUS_INFERENCE_LAMBDA_ARN",
+                    "arn:aws:lambda:us-east-1:977033859625:function:inky-lambda-gpu-prod",
+                ),
+            ]),
+            HashMap::from([
+                ("NANUS_PROVIDER", "anthropic"),
+                ("NANUS_INFERENCE_LAMBDA_ARN", gpu_arn),
+            ]),
+            HashMap::from([("NANUS_TIMEOUT_SECONDS", "10")]),
+            HashMap::from([("NANUS_TIMEOUT_SECONDS", "900")]),
+            HashMap::from([("NANUS_CONTEXT_MODE", "turbo")]),
+            HashMap::from([("NANUS_STREAM_USAGE", "maybe")]),
+            HashMap::from([("NANUS_CONTEXT_BUDGET", "0")]),
+            HashMap::from([("NANUS_MAX_TOKENS", "0")]),
+            HashMap::from([("NANUS_PROVIDER", "my-custom")]),
+            HashMap::from([
+                ("NANUS_PROVIDER", "my-custom"),
+                ("NANUS_BASE_URL", "ftp://example.com"),
+            ]),
+            HashMap::from([("NANUS_PROVIDER", "bad provider!")]),
+        ] {
+            assert!(
+                load_nanus_config_from(|k| bad_env.get(k).map(|v| (*v).to_owned())).is_err(),
+                "expected config error for {bad_env:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_assess_message_and_rejects_disallowed_hosts() {
+        let slug = ProjectSlug::parse("github-antstanley-inky-lambda").unwrap();
+        let canonical = AbsoluteUrl::parse("https://github.com/antstanley/inky-lambda").unwrap();
+        let clone = AbsoluteUrl::parse("https://github.com/antstanley/inky-lambda.git").unwrap();
+        let sha = GitCommitSha::parse("a".repeat(40)).unwrap();
+        let ts = Timestamp::parse("2026-12-12T00:00:00Z").unwrap();
+        let valid = ProjectAssessMessage {
+            run_id: "sub-1765360800-abcdef123456".to_owned(),
+            slug,
+            canonical_repo_url: canonical,
+            clone_url: clone,
+            forge: ProjectForge::Github,
+            default_branch: "main".to_owned(),
+            commit_sha: sha,
+            trigger: AssessmentTrigger::Submission,
+            enqueued_at: ts,
+        };
+        assert!(validate_assess_message(&valid).is_ok());
+
+        for bad_id in ["", "../../etc/passwd", ".hidden", "has space", "a/b"] {
+            let mut bad_run = valid.clone();
+            bad_run.run_id = bad_id.to_owned();
+            assert!(validate_assess_message(&bad_run).is_err());
+        }
+
+        for bad_url in [
+            "https://evil.example/org/repo.git",
+            "https://user@github.com/org/repo.git",
+            "https://github.com/org/repo.git?x=1",
+            "https://github.com/org/repo.git#frag",
+        ] {
+            if let Ok(parsed) = AbsoluteUrl::parse(bad_url) {
+                let mut bad_host = valid.clone();
+                bad_host.clone_url = parsed;
+                assert!(validate_assess_message(&bad_host).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn all_seed_project_pages_conform_to_okf_template() {
+        let seed_dir =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config/seed-project-pages");
+        let entries = std::fs::read_dir(&seed_dir).unwrap();
+        let mut count: usize = 0;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("md") {
+                let content = std::fs::read_to_string(&path).unwrap();
+                let encoded = validate_okf_project_markdown(&content).unwrap();
+                assert!(encoded.len() > 1_000);
+                count = count.saturating_add(1);
+            }
+        }
+        assert!(count >= 5);
+    }
+}

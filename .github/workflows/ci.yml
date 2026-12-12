@@ -42,19 +42,6 @@ jobs:
       - name: Doc tests
         run: cargo test --doc --workspace
 
-  assessor:
-    name: Project assessor (Python)
-    # Ubuntu 24.04 ships Python 3.12, matching the assessor's Lambda base image.
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7.0.1
-
-      - name: Unit tests
-        run: |
-          python3 -m venv "$RUNNER_TEMP/assessor-venv"
-          "$RUNNER_TEMP/assessor-venv/bin/pip" install --quiet -r services/project-assessor/requirements.txt
-          "$RUNNER_TEMP/assessor-venv/bin/python" -m unittest discover -s services/project-assessor/tests -v
-
   web:
     name: SvelteKit 3 Web SPA
     runs-on: ubuntu-latest

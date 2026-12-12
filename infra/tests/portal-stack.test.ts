@@ -1,8 +1,9 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { App } from 'aws-cdk-lib';
+import { App, FileSystem, IgnoreMode } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { describe, expect, it } from 'vite-plus/test';
 
@@ -961,5 +962,90 @@ describe('InferenceConstruct and shared GPU inference topology', () => {
         inferenceMaxVcpu: 4,
       }),
     ).toThrow();
+  });
+
+  it('stages only Dockerfile, bootstrap, and config assets under .dockerignore and CDK IgnoreMode.DOCKER', () => {
+    const repoRoot = join(TEST_DIR, '..', '..');
+    const dockerignoreText = readFileSync(join(repoRoot, '.dockerignore'), 'utf8');
+    const dockerignoreLines = dockerignoreText
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith('#'));
+
+    const src = mkdtempSync(join(tmpdir(), 'inkytinky-docker-src-'));
+    const dst = mkdtempSync(join(tmpdir(), 'inkytinky-docker-dst-'));
+    try {
+      mkdirSync(join(src, 'crates/project-assessor-lambda/src'), { recursive: true });
+      mkdirSync(join(src, 'config'), { recursive: true });
+      mkdirSync(join(src, 'target/lambda/project-assessor-lambda'), { recursive: true });
+      mkdirSync(join(src, 'target/lambda/api-lambda'), { recursive: true });
+      mkdirSync(join(src, 'apps/web'), { recursive: true });
+
+      writeFileSync(join(src, '.dockerignore'), dockerignoreText);
+      writeFileSync(join(src, 'crates/project-assessor-lambda/Dockerfile'), 'FROM scratch\n');
+      writeFileSync(join(src, 'crates/project-assessor-lambda/src/main.rs'), 'fn main() {}\n');
+      writeFileSync(join(src, 'config/project-taxonomy.json'), '{}');
+      writeFileSync(join(src, 'config/project-page-template.md'), '# template\n');
+      writeFileSync(join(src, 'config/other.json'), '{}');
+      writeFileSync(join(src, 'target/lambda/project-assessor-lambda/bootstrap'), 'elf');
+      writeFileSync(join(src, 'target/lambda/api-lambda/bootstrap'), 'other-elf');
+      writeFileSync(join(src, 'apps/web/index.html'), '<html/>');
+
+      // Mirror DockerImageAsset's exact merge: .dockerignore lines + construct exclude + !.dockerignore.
+      FileSystem.copyDirectory(src, dst, {
+        ignoreMode: IgnoreMode.DOCKER,
+        exclude: [
+          ...dockerignoreLines,
+          '**',
+          '!crates/project-assessor-lambda/Dockerfile',
+          '!config/project-taxonomy.json',
+          '!config/project-page-template.md',
+          '!target/lambda/project-assessor-lambda/bootstrap',
+          '!.dockerignore',
+        ],
+      });
+
+      const walk = (dir: string, prefix = ''): string[] => {
+        const files: string[] = [];
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+          const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) {
+            files.push(...walk(join(dir, entry.name), rel));
+          } else {
+            files.push(rel);
+          }
+        }
+        return files.sort();
+      };
+
+      expect(walk(dst)).toEqual([
+        '.dockerignore',
+        'config/project-page-template.md',
+        'config/project-taxonomy.json',
+        'crates/project-assessor-lambda/Dockerfile',
+        'target/lambda/project-assessor-lambda/bootstrap',
+      ]);
+
+      // Verify .dockerignore alone (as read by the Docker daemon on the staged context)
+      // admits every COPY source required by crates/project-assessor-lambda/Dockerfile.
+      const dstDockerOnly = mkdtempSync(join(tmpdir(), 'inkytinky-docker-only-'));
+      try {
+        FileSystem.copyDirectory(dst, dstDockerOnly, {
+          ignoreMode: IgnoreMode.DOCKER,
+          exclude: dockerignoreLines,
+        });
+        expect(walk(dstDockerOnly)).toEqual([
+          'config/project-page-template.md',
+          'config/project-taxonomy.json',
+          'crates/project-assessor-lambda/Dockerfile',
+          'target/lambda/project-assessor-lambda/bootstrap',
+        ]);
+      } finally {
+        rmSync(dstDockerOnly, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(src, { recursive: true, force: true });
+      rmSync(dst, { recursive: true, force: true });
+    }
   });
 });

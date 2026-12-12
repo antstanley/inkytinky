@@ -54,11 +54,12 @@ jobs:
 
       - name: Build arm64 Rust Lambda binaries
         run: |
-          cargo lambda build --release --arm64 --output-format binary --bin api-lambda --bin indexer-lambda --bin project-verifier-lambda --bin project-watcher-lambda
+          cargo lambda build --release --arm64 --output-format binary --bin api-lambda --bin indexer-lambda --bin project-verifier-lambda --bin project-watcher-lambda --bin project-assessor-lambda
           test -x target/lambda/api-lambda/bootstrap
           test -x target/lambda/indexer-lambda/bootstrap
           test -x target/lambda/project-verifier-lambda/bootstrap
           test -x target/lambda/project-watcher-lambda/bootstrap
+          test -x target/lambda/project-assessor-lambda/bootstrap
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6.1.1
