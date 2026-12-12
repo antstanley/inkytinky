@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vite-plus/test';
 import { getProject, getProjectMatrix, submitProject } from '#lib/api/client.ts';
 import { splitFrontmatter } from '#lib/markdown/frontmatter.ts';
 import {
+  assessmentFromLatestRun,
   formatContextSummary,
   formatDurationMs,
   formatEstimatedCostUsd,
+  formatRunTelemetrySummary,
+  formatTurnsLabel,
 } from '#lib/projects/telemetry.ts';
+import type { ProjectDetailResponse } from '#lib/schemas.ts';
 import { parseClientRepoUrl } from '#lib/projects/url.ts';
 
 describe('parseClientRepoUrl', () => {
@@ -241,6 +245,30 @@ describe('Projects API client validation', () => {
         total_turns: 1,
         unexpected_field: true,
       },
+      {
+        cartridge_mode: 'pool',
+        routed_chunks: [],
+        total_turns: 1,
+        inference_platform: '   ',
+      },
+      {
+        cartridge_mode: 'pool',
+        routed_chunks: [],
+        total_turns: 1,
+        inference_platform: 'x'.repeat(257),
+      },
+      {
+        cartridge_mode: 'pool',
+        routed_chunks: [],
+        total_turns: 1,
+        estimated_cost_micro_usd: -1,
+      },
+      {
+        cartridge_mode: 'pool',
+        routed_chunks: [],
+        total_turns: 1,
+        inference_duration_ms: 12.5,
+      },
     ];
     for (const badTelemetry of invalidTelemetries) {
       const badFetch: typeof globalThis.fetch = async () =>
@@ -310,5 +338,133 @@ describe('Projects API client validation', () => {
         '457,754 cartridge prefix · 24,927 peak prompt · 5,038 output tok',
       );
     }
+  });
+
+  it('handles frontmatter YAML edge cases and ignores empty or unknown-only assessment blocks', () => {
+    // Empty, null, or unknown-only assessment blocks must NOT produce a stub object.
+    for (const stub of [
+      '---\ntype: project\nassessment:\n---\n# Body',
+      '---\ntype: project\nassessment: null\n---\n# Body',
+      '---\ntype: project\nassessment: {}\n---\n# Body',
+      '---\ntype: project\nassessment:\n  stale: true\n---\n# Body',
+    ]) {
+      const res = splitFrontmatter(stub);
+      expect(res.metadata.assessment).toBeUndefined();
+    }
+
+    // CRLF, escaped quotes/backslashes, inline comments, whitespace-only numbers, inline cartridges.
+    const edgeMd = [
+      '---',
+      'type: project',
+      'assessment:',
+      '  overall_ms: 240000 # wall-clock',
+      '  inference_ms: "   "',
+      '  estimated_cost_usd: 0.000045',
+      String.raw`  platform: "Custom \"quoted\" \\ platform: us-east-1"`,
+      '  cartridges: ["core_curated", "web_01"]',
+      '---',
+      '',
+      '# Edge',
+    ].join('\r\n');
+
+    const parsed = splitFrontmatter(edgeMd);
+    expect(parsed.metadata.assessment).toBeDefined();
+    expect(parsed.metadata.assessment?.overall_ms).toBe(240_000);
+    expect(parsed.metadata.assessment?.inference_ms).toBeUndefined();
+    expect(parsed.metadata.assessment?.estimated_cost_usd).toBe(0.000045);
+    expect(formatEstimatedCostUsd(parsed.metadata.assessment?.estimated_cost_usd)).toBe('<$0.0001');
+    expect(parsed.metadata.assessment?.platform).toBe(
+      String.raw`Custom "quoted" \ platform: us-east-1`,
+    );
+    expect(parsed.metadata.assessment?.cartridges).toEqual(['core_curated', 'web_01']);
+  });
+
+  it('formats duration boundaries, turns grammar, run table telemetry, and avoids stale run fallback', () => {
+    expect(formatDurationMs(undefined)).toBe('—');
+    expect(formatDurationMs(-5)).toBe('—');
+    expect(formatDurationMs(Number.NaN)).toBe('—');
+    expect(formatDurationMs(0)).toBe('0 ms');
+    expect(formatDurationMs(999.4)).toBe('999 ms');
+    expect(formatDurationMs(999.6)).toBe('1.0 s');
+    expect(formatDurationMs(59_940)).toBe('59.9 s');
+    expect(formatDurationMs(59_960)).toBe('1m 0s');
+    expect(formatDurationMs(60_000)).toBe('1m 0s');
+
+    expect(formatTurnsLabel(1)).toBe('1 turn');
+    expect(formatTurnsLabel(6)).toBe('6 turns');
+
+    // No stray leading middle-dot when decode speed is absent.
+    expect(
+      formatRunTelemetrySummary({
+        cartridge_mode: 'pool',
+        routed_chunks: ['core_curated'],
+        total_turns: 4,
+        estimated_cost_micro_usd: 45,
+      }),
+    ).toBe('<$0.0001 · core_curated');
+    // Non-empty fallback when only turns + cartridge_mode are present.
+    expect(
+      formatRunTelemetrySummary({
+        cartridge_mode: 'none',
+        routed_chunks: [],
+        total_turns: 1,
+      }),
+    ).toBe('1 turn · none');
+
+    // assessmentFromLatestRun must NOT jump backwards past a newer ready run to an older commit.
+    const shaNew = 'b'.repeat(40);
+    const shaOld = 'a'.repeat(40);
+    const detail: ProjectDetailResponse = {
+      project: {
+        slug: 'github-antstanley-inky-lambda',
+        display_name: 'inky-lambda',
+        forge: 'github',
+        canonical_repo_url: 'https://github.com/antstanley/inky-lambda',
+        clone_url: 'https://github.com/antstanley/inky-lambda.git',
+        last_assessed_commit: shaNew,
+        status: 'ready',
+        architectures: ['cuda'],
+        techniques: [],
+        features: [],
+        methods: [],
+        research_refs: [],
+        assessment_count: 2,
+        submitted_at: '2026-12-10T10:00:00Z',
+        updated_at: '2026-12-12T10:00:00Z',
+      },
+      recent_runs: [
+        {
+          run_id: 'run-2',
+          slug: 'github-antstanley-inky-lambda',
+          trigger: 'daily_refresh',
+          status: 'ready',
+          commit_sha: shaNew,
+          duration_ms: 95_000,
+          started_at: '2026-12-12T09:58:00Z',
+          completed_at: '2026-12-12T09:59:35Z',
+        },
+        {
+          run_id: 'run-1',
+          slug: 'github-antstanley-inky-lambda',
+          trigger: 'submission',
+          status: 'ready',
+          commit_sha: shaOld,
+          duration_ms: 240_000,
+          started_at: '2026-12-11T09:00:00Z',
+          completed_at: '2026-12-11T09:04:00Z',
+          inference_telemetry: {
+            cartridge_mode: 'pool',
+            routed_chunks: ['core_curated'],
+            total_turns: 6,
+            avg_decode_tok_s_x100: 8400,
+          },
+        },
+      ],
+    };
+    const latest = assessmentFromLatestRun(detail);
+    expect(latest).toBeDefined();
+    expect(latest?.overall_ms).toBe(95_000);
+    expect(latest?.completed_at).toBe('2026-12-12T09:59:35Z');
+    expect(latest?.decode_tok_s).toBeUndefined();
   });
 });

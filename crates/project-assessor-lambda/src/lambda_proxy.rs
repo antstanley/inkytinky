@@ -711,28 +711,40 @@ impl InferenceTelemetryCollector {
         }
     }
 
-    /// Ingests an `OpenAI` `usage` object (`prefix_tokens`, `prompt_tokens`, `completion_tokens`).
-    pub fn record_usage_telemetry(&self, usage: &Map<String, Value>) {
+    /// Ingests per-turn token usage (`prefix_tokens`, `prompt_tokens`, `completion_tokens`).
+    pub fn record_turn_usage(
+        &self,
+        prefix_tokens: Option<u64>,
+        prompt_tokens: Option<u64>,
+        completion_tokens: Option<u64>,
+    ) {
         let mut guard = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(prefix) = usage.get("prefix_tokens").and_then(Value::as_u64) {
-            let replace = guard.context_prefix_tokens.is_none_or(|prev| prefix > prev);
-            if replace {
-                guard.context_prefix_tokens = Some(prefix);
-            }
+        if let Some(prefix) = prefix_tokens
+            && guard.context_prefix_tokens.is_none_or(|prev| prefix > prev)
+        {
+            guard.context_prefix_tokens = Some(prefix);
         }
-        if let Some(prompt) = usage.get("prompt_tokens").and_then(Value::as_u64) {
-            let replace = guard.peak_prompt_tokens.is_none_or(|prev| prompt > prev);
-            if replace {
-                guard.peak_prompt_tokens = Some(prompt);
-            }
+        if let Some(prompt) = prompt_tokens
+            && guard.peak_prompt_tokens.is_none_or(|prev| prompt > prev)
+        {
+            guard.peak_prompt_tokens = Some(prompt);
         }
-        if let Some(comp) = usage.get("completion_tokens").and_then(Value::as_u64) {
+        if let Some(comp) = completion_tokens {
             guard.total_completion_tokens = guard.total_completion_tokens.saturating_add(comp);
             guard.has_completion_tokens = true;
         }
+    }
+
+    /// Ingests an `OpenAI` `usage` object (`prefix_tokens`, `prompt_tokens`, `completion_tokens`).
+    pub fn record_usage_telemetry(&self, usage: &Map<String, Value>) {
+        self.record_turn_usage(
+            usage.get("prefix_tokens").and_then(Value::as_u64),
+            usage.get("prompt_tokens").and_then(Value::as_u64),
+            usage.get("completion_tokens").and_then(Value::as_u64),
+        );
     }
 
     /// Adds active GPU inference wall-clock duration for one completed turn (excluding `429` wait).
@@ -843,6 +855,7 @@ struct PassiveSseInspector {
     buf: Vec<u8>,
     discard_until_nl: bool,
     finish_reason: Option<String>,
+    prefix_tokens: Option<u64>,
     prompt_tokens: Option<u64>,
     completion_tokens: Option<u64>,
     ttft_ms: Option<f64>,
@@ -858,6 +871,7 @@ impl PassiveSseInspector {
             buf: Vec::new(),
             discard_until_nl: false,
             finish_reason: None,
+            prefix_tokens: None,
             prompt_tokens: None,
             completion_tokens: None,
             ttft_ms: None,
@@ -914,6 +928,11 @@ impl PassiveSseInspector {
         }
         self.buf.clear();
         self.discard_until_nl = false;
+        self.collector.record_turn_usage(
+            self.prefix_tokens,
+            self.prompt_tokens,
+            self.completion_tokens,
+        );
 
         let ttft_rounded = self.ttft_ms.map(|v| (v * 10.0).round() / 10.0);
         let dec_rounded = self.decode_tok_s.map(|v| (v * 10.0).round() / 10.0);
@@ -979,13 +998,15 @@ impl PassiveSseInspector {
         }
 
         if let Some(usage) = obj.get("usage").and_then(Value::as_object) {
+            if let Some(pref) = usage.get("prefix_tokens").and_then(Value::as_u64) {
+                self.prefix_tokens = Some(pref);
+            }
             if let Some(pt) = usage.get("prompt_tokens").and_then(Value::as_u64) {
                 self.prompt_tokens = Some(pt);
             }
             if let Some(ct) = usage.get("completion_tokens").and_then(Value::as_u64) {
                 self.completion_tokens = Some(ct);
             }
-            self.collector.record_usage_telemetry(usage);
         }
 
         if let Some(pool) = obj.get("pool").and_then(Value::as_object) {
@@ -1995,7 +2016,7 @@ async fn run_proxy_worker(
                             data.ends_with(b"\n\n") || data.ends_with(b"\r\n\r\n");
                         if !send_cancellable(&tx, data, &mut req_cancel, &mut proxy_shutdown).await
                         {
-                            return;
+                            break;
                         }
                     }
                 }
@@ -2686,6 +2707,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn streaming_proxy_does_not_double_count_multiple_usage_chunks_in_single_turn() {
+        let turn1_sse = concat!(
+            "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"}}],\"usage\":{\"prefix_tokens\":400000,\"prompt_tokens\":100,\"completion_tokens\":10}}\n\n",
+            "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prefix_tokens\":457754,\"prompt_tokens\":120,\"completion_tokens\":25,\"total_tokens\":145},\"pool\":{\"cartridge_mode\":\"pool\",\"chunks\":[\"core_curated\"],\"ttft_ms\":200.0,\"decode_tok_s\":80.0,\"active_vram_mib\":450.0}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let invoker = Arc::new(MockInvoker::streaming(
+            vec![vec![
+                LambdaStreamEvent::PayloadChunk(turn1_sse.as_bytes().to_vec()),
+                LambdaStreamEvent::InvokeComplete { error_code: None },
+            ]],
+            0,
+        ));
+        let cfg = ProxyConfig::new(TEST_ARN, "run-multi-usage", None, true).unwrap();
+        let proxy = LambdaOpenAiProxy::start(invoker, cfg).await.unwrap();
+        let body = r#"{"model":"inkling-2-mini","messages":[{"role":"user","content":"hi"}]}"#;
+        let req = format!(
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let resp = raw_http_request(proxy.addr(), req.as_bytes()).await;
+        assert!(resp.starts_with("HTTP/1.1 200 OK"));
+        let summary = proxy.shutdown().await.unwrap();
+        assert_eq!(summary.context_prefix_tokens, Some(457_754));
+        assert_eq!(summary.peak_prompt_tokens, Some(120));
+        // Final turn usage (25), NOT 10 + 25 = 35.
+        assert_eq!(summary.total_completion_tokens, Some(25));
+    }
+
+    #[tokio::test]
     async fn buffered_fallback_success_and_function_error() {
         let resp_json = json!({
             "id": "buf-1",
@@ -2695,6 +2746,12 @@ mod tests {
                 "finish_reason": "stop",
                 "message": {"role": "assistant", "content": "hello buffered"}
             }],
+            "usage": {
+                "prefix_tokens": 457_754,
+                "prompt_tokens": 512,
+                "completion_tokens": 88,
+                "total_tokens": 600
+            },
             "pool": {
                 "cartridge_mode": "pool",
                 "chunks": ["core_curated"],
@@ -2719,6 +2776,10 @@ mod tests {
         assert!(resp.contains("data: [DONE]"));
         let tel = proxy.shutdown().await.unwrap();
         assert_eq!(tel.total_turns, 1);
+        assert!(tel.inference_duration_ms.is_some());
+        assert_eq!(tel.context_prefix_tokens, Some(457_754));
+        assert_eq!(tel.peak_prompt_tokens, Some(512));
+        assert_eq!(tel.total_completion_tokens, Some(88));
 
         // Buffered FunctionError surfaces sanitized SSE error frame.
         let err_invoker = Arc::new(MockInvoker::buffered(LambdaBufferedResponse {

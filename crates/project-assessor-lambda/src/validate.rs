@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
+use portal_types::limits::INFERENCE_PLATFORM_BYTES_MAX;
 use portal_types::{
     AssessmentInferenceTelemetry, AssessmentOutput, ContentHash, CorpusPath,
     InferenceCartridgeMode, InklingRelevance, ProjectArchitecture, ProjectAssessMessage,
@@ -652,29 +653,37 @@ pub fn resolve_inference_platform_from<F>(get_env: F, model: &str) -> ResolvedIn
 where
     F: Fn(&str) -> Option<String>,
 {
+    let accel_gib = get_env("INFERENCE_ACCELERATOR_GIB")
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(48);
     let raw_types = get_env("INFERENCE_INSTANCE_TYPES")
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
+    let default_instance = if accel_gib <= 24 {
+        "gr6.4xlarge"
+    } else {
+        "g6e.xlarge"
+    };
     let primary_instance = raw_types
         .as_deref()
         .and_then(|s| s.split(',').map(str::trim).find(|p| !p.is_empty()))
-        .unwrap_or("g6e.2xlarge");
+        .unwrap_or(default_instance);
     let region = get_env("AWS_REGION")
         .or_else(|| get_env("AWS_DEFAULT_REGION"))
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "us-east-1".to_owned());
-    let accel_gib = get_env("INFERENCE_ACCELERATOR_GIB")
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .unwrap_or(48);
 
     let (gpu_desc, default_hourly) = match primary_instance {
         "g6e.xlarge" => ("NVIDIA L40S 48 GiB", 1.861),
         "g6e.2xlarge" => ("NVIDIA L40S 48 GiB", 2.242),
         "g6e.4xlarge" => ("NVIDIA L40S 48 GiB", 3.006),
         "gr6.4xlarge" => ("NVIDIA L4 24 GiB", 1.850),
+        "gr6.8xlarge" => ("NVIDIA L4 24 GiB", 2.616),
         "g6.xlarge" => ("NVIDIA L4 24 GiB", 0.805),
         "g6.2xlarge" => ("NVIDIA L4 24 GiB", 0.978),
+        "g6.4xlarge" => ("NVIDIA L4 24 GiB", 1.323),
+        "g6.8xlarge" => ("NVIDIA L4 24 GiB", 2.014),
         _ if accel_gib <= 24 => ("NVIDIA L4 24 GiB", 1.850),
         _ => ("NVIDIA L40S 48 GiB", 2.242),
     };
@@ -685,14 +694,19 @@ where
         .unwrap_or(default_hourly);
 
     let custom_label = get_env("INFERENCE_PLATFORM_LABEL")
-        .map(|s| s.trim().to_owned())
+        .map(|s| sanitize_single_line(&s))
         .filter(|s| !s.is_empty());
     let raw_label = custom_label.unwrap_or_else(|| {
-        format!(
+        sanitize_single_line(&format!(
             "AWS Lambda Managed Instances · {primary_instance} ({gpu_desc}, {region}) · {model}"
-        )
+        ))
     });
-    let label = truncate_utf8(&raw_label, 256);
+    let truncated = truncate_utf8(&raw_label, INFERENCE_PLATFORM_BYTES_MAX);
+    let label = if truncated.trim().is_empty() {
+        "AWS Lambda Managed Instances".to_owned()
+    } else {
+        truncated
+    };
 
     ResolvedInferencePlatform { label, hourly_usd }
 }
@@ -783,7 +797,7 @@ pub fn inject_assessment_frontmatter(
         if !is_indented
             && line
                 .strip_prefix("assessment:")
-                .is_some_and(|rest| rest.trim().is_empty() || rest.starts_with(' '))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
         {
             skipping_assessment = true;
             continue;
@@ -794,6 +808,28 @@ pub fn inject_assessment_frontmatter(
         kept_lines.pop();
     }
 
+    let block = render_assessment_yaml_block(meta);
+
+    let rendered = if kept_lines.is_empty() {
+        format!("---\n{}\n---\n{body}", block.join("\n"))
+    } else {
+        format!(
+            "---\n{}\n{}\n---\n{body}",
+            kept_lines.join("\n"),
+            block.join("\n"),
+        )
+    };
+    let encoded = rendered.into_bytes();
+    if encoded.len() > CORPUS_DOCUMENT_BYTES_MAX {
+        return Err(ValidationError::InvalidMarkdown(format!(
+            "OKF project markdown with assessment metadata ({} bytes) exceeds {CORPUS_DOCUMENT_BYTES_MAX}",
+            encoded.len()
+        )));
+    }
+    Ok(encoded)
+}
+
+fn render_assessment_yaml_block(meta: &DocumentAssessmentMetadata) -> Vec<String> {
     let mut block: Vec<String> = vec![
         "assessment:".to_owned(),
         format!("  completed_at: {}", yaml_quoted(&meta.completed_at)),
@@ -807,8 +843,10 @@ pub fn inject_assessment_frontmatter(
             block.push(format!("  inference_ms: {inf_ms}"));
         }
         if let Some(tok_x100) = tel.avg_decode_tok_s_x100 {
-            let tok_s = f64::from(tok_x100) / 100.0;
-            block.push(format!("  decode_tok_s: {tok_s:.2}"));
+            block.push(format!(
+                "  decode_tok_s: {}",
+                format_hundredths_yaml(tok_x100)
+            ));
         }
         if let Some(ttft_ms) = tel.avg_ttft_ms {
             block.push(format!("  avg_ttft_ms: {ttft_ms}"));
@@ -827,9 +865,10 @@ pub fn inject_assessment_frontmatter(
             block.push(format!("  peak_vram_mib: {vram}"));
         }
         if let Some(cost_micro) = tel.estimated_cost_micro_usd {
-            #[allow(clippy::cast_precision_loss)]
-            let usd = (cost_micro as f64) / 1_000_000.0;
-            block.push(format!("  estimated_cost_usd: {usd:.4}"));
+            block.push(format!(
+                "  estimated_cost_usd: {}",
+                format_micro_usd_yaml(cost_micro)
+            ));
         }
         if let Some(ref platform) = tel.inference_platform {
             block.push(format!("  platform: {}", yaml_quoted(platform)));
@@ -848,31 +887,42 @@ pub fn inject_assessment_frontmatter(
         }
     }
 
-    let rendered = format!(
-        "---\n{}\n{}\n---\n{}",
-        kept_lines.join("\n"),
-        block.join("\n"),
-        body
-    );
-    let encoded = rendered.into_bytes();
-    if encoded.len() > CORPUS_DOCUMENT_BYTES_MAX {
-        return Err(ValidationError::InvalidMarkdown(format!(
-            "OKF project markdown with assessment metadata ({} bytes) exceeds {CORPUS_DOCUMENT_BYTES_MAX}",
-            encoded.len()
-        )));
-    }
-    Ok(encoded)
+    block
 }
 
-fn yaml_quoted(raw: &str) -> String {
-    let clean: String = raw
-        .chars()
+#[allow(clippy::integer_division)]
+fn format_hundredths_yaml(val_x100: u32) -> String {
+    format!("{}.{:02}", val_x100 / 100, val_x100 % 100)
+}
+
+#[allow(clippy::integer_division)]
+fn format_micro_usd_yaml(cost_micro: u64) -> String {
+    let whole = cost_micro / 1_000_000;
+    let frac = cost_micro % 1_000_000;
+    let frac_str = format!("{frac:06}");
+    let trimmed = frac_str.trim_end_matches('0');
+    let kept = if trimmed.len() < 4 {
+        &frac_str[..4]
+    } else {
+        trimmed
+    };
+    format!("{whole}.{kept}")
+}
+
+fn sanitize_single_line(raw: &str) -> String {
+    raw.chars()
         .map(|ch| {
             let cp = ch as u32;
             if cp < 0x20 || cp == 0x7F { ' ' } else { ch }
         })
-        .collect();
-    serde_json::to_string(clean.trim()).unwrap_or_else(|_| "\"\"".to_owned())
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn yaml_quoted(raw: &str) -> String {
+    let clean = sanitize_single_line(raw);
+    serde_json::to_string(&clean).unwrap_or_else(|_| "\"\"".to_owned())
 }
 
 fn truncate_utf8(raw: &str, max_bytes: usize) -> String {
@@ -1398,5 +1448,88 @@ mod tests {
         assert!(injected.contains("cartridge_mode: \"pool\""));
         assert!(injected.contains("- \"core_curated\""));
         assert!(injected.contains("- \"web_01\""));
+    }
+
+    #[test]
+    fn platform_resolution_cost_precision_and_frontmatter_edge_cases() {
+        // 24 GiB fallback when INFERENCE_INSTANCE_TYPES is unset selects L4, not L40S.
+        let env_24 = HashMap::from([("INFERENCE_ACCELERATOR_GIB", "24")]);
+        let plat_24 = resolve_inference_platform_from(
+            |k| env_24.get(k).map(|v| (*v).to_owned()),
+            "inkling-2-mini",
+        );
+        assert!(plat_24.label.contains("gr6.4xlarge"));
+        assert!(plat_24.label.contains("NVIDIA L4 24 GiB"));
+
+        // g6.4xlarge maps to NVIDIA L4 24 GiB even without INFERENCE_ACCELERATOR_GIB.
+        let env_g6_4x = HashMap::from([("INFERENCE_INSTANCE_TYPES", "g6.4xlarge")]);
+        let plat_g6_4x = resolve_inference_platform_from(
+            |k| env_g6_4x.get(k).map(|v| (*v).to_owned()),
+            "inkling-2-mini",
+        );
+        assert!(plat_g6_4x.label.contains("NVIDIA L4 24 GiB"));
+
+        // Control chars & >256-byte custom label are sanitized and bounded to INFERENCE_PLATFORM_BYTES_MAX.
+        let long_label = format!("  Custom\nPlatform\t{}  ", "x".repeat(300));
+        let plat_custom = resolve_inference_platform_from(
+            |k| {
+                if k == "INFERENCE_PLATFORM_LABEL" {
+                    Some(long_label.clone())
+                } else {
+                    None
+                }
+            },
+            "inkling-2-mini",
+        );
+        assert!(!plat_custom.label.contains('\n'));
+        assert!(!plat_custom.label.contains('\t'));
+        assert!(plat_custom.label.len() <= INFERENCE_PLATFORM_BYTES_MAX);
+        assert_ne!(plat_custom.label.trim(), "");
+
+        // Tiny micro-USD costs preserve exact precision (never rounded to 0.0000), CRLF and tab-delimited
+        // pre-existing `assessment:` blocks are cleanly replaced, and full OKF pages stay valid after injection.
+        let mut full_md = String::from(
+            "---\r\ntype: project\r\ntitle: inky-lambda\r\nresource: https://github.com/antstanley/inky-lambda\r\nassessment:\t# old\r\n  stale: true\r\n---\r\n\r\n# inky-lambda\r\n\r\n",
+        );
+        for sec in REQUIRED_OKF_SECTIONS {
+            full_md.push_str(sec);
+            full_md.push_str(
+                "\r\n\r\nDetailed engineering description of the component and benchmarks.\r\n\r\n",
+            );
+        }
+        let tiny_meta = DocumentAssessmentMetadata {
+            completed_at: "2026-12-12T22:10:05Z".to_owned(),
+            overall_ms: 1_000,
+            provider: "inkling-2-mini".to_owned(),
+            model: "inkling-2-mini".to_owned(),
+            telemetry: Some(AssessmentInferenceTelemetry {
+                cartridge_mode: InferenceCartridgeMode::Pool,
+                routed_chunks: vec!["core_curated".to_owned()],
+                total_turns: 1,
+                avg_ttft_ms: Some(120),
+                avg_decode_tok_s_x100: Some(8_005),
+                peak_active_vram_mib: Some(400),
+                inference_duration_ms: Some(500),
+                context_prefix_tokens: Some(100_000),
+                peak_prompt_tokens: Some(500),
+                total_completion_tokens: Some(40),
+                estimated_cost_micro_usd: Some(45),
+                inference_platform: Some("Custom \"quoted\" \\ platform".to_owned()),
+            }),
+        };
+        let injected_full =
+            String::from_utf8(inject_assessment_frontmatter(&full_md, &tiny_meta).unwrap())
+                .unwrap();
+        assert!(!injected_full.contains("stale: true"));
+        assert!(!injected_full.contains("# old"));
+        assert!(injected_full.contains("decode_tok_s: 80.05"));
+        assert!(injected_full.contains("estimated_cost_usd: 0.000045"));
+        assert!(injected_full.contains(r#"platform: "Custom \"quoted\" \\ platform""#));
+        assert!(validate_okf_project_markdown(&injected_full).is_ok());
+        // Re-injection is strictly idempotent.
+        let reinjected =
+            String::from_utf8(inject_assessment_frontmatter(&injected_full, &tiny_meta).unwrap())
+                .unwrap();
+        assert_eq!(reinjected, injected_full);
     }
 }

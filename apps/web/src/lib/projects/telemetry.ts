@@ -14,19 +14,23 @@ export function formatDurationMs(ms: number | undefined): string {
   if (ms === undefined || !Number.isFinite(ms) || ms < 0) {
     return '—';
   }
-  if (ms < 1_000) {
-    return `${Math.round(ms)} ms`;
+  const roundedMs = Math.round(ms);
+  if (roundedMs < 1_000) {
+    return `${roundedMs} ms`;
   }
-  const totalSeconds = ms / 1_000;
-  if (totalSeconds < 60) {
-    return `${totalSeconds.toFixed(1)} s`;
+  const roundedTenths = Math.round(ms / 100);
+  if (roundedTenths < 600) {
+    return `${(roundedTenths / 10).toFixed(1)} s`;
   }
+  const totalSeconds = Math.round(ms / 1_000);
   const mins = Math.floor(totalSeconds / 60);
-  const remSecs = Math.round(totalSeconds - mins * 60);
-  if (remSecs === 60) {
-    return `${mins + 1}m 0s`;
-  }
+  const remSecs = totalSeconds - mins * 60;
   return `${mins}m ${remSecs}s`;
+}
+
+/** Formats turn counts with proper singular/plural grammar (`1 turn`, `6 turns`). */
+export function formatTurnsLabel(turns: number): string {
+  return turns === 1 ? '1 turn' : `${turns} turns`;
 }
 
 /** Formats token counts with thousands separators (`457,754`). */
@@ -69,6 +73,28 @@ export function formatContextSummary(meta: FrontmatterAssessment): string | null
   return `${parts.join(' · ')} tok`;
 }
 
+type RunInferenceTelemetry = NonNullable<
+  ProjectDetailResponse['recent_runs'][number]['inference_telemetry']
+>;
+
+/** Formats compact single-cell summary for the Recent Assessment Runs table. */
+export function formatRunTelemetrySummary(tel: RunInferenceTelemetry): string {
+  const parts: string[] = [];
+  if (tel.avg_decode_tok_s_x100 !== undefined) {
+    parts.push(`${(tel.avg_decode_tok_s_x100 / 100).toFixed(1)} tok/s`);
+  }
+  if (tel.estimated_cost_micro_usd !== undefined) {
+    parts.push(formatEstimatedCostUsd(tel.estimated_cost_micro_usd / 1_000_000));
+  }
+  if (tel.routed_chunks.length > 0) {
+    parts.push(tel.routed_chunks.join(', '));
+  }
+  if (parts.length === 0) {
+    return `${formatTurnsLabel(tel.total_turns)} · ${tel.cartridge_mode}`;
+  }
+  return parts.join(' · ');
+}
+
 /** Extracts a `FrontmatterAssessment` fallback from the latest ready run in `ProjectDetailResponse`. */
 export function assessmentFromLatestRun(
   detail: ProjectDetailResponse | null,
@@ -76,10 +102,11 @@ export function assessmentFromLatestRun(
   if (detail === null) {
     return undefined;
   }
+  const latestCommit = detail.project.last_assessed_commit;
   const latestReady =
-    detail.recent_runs.find(
-      (run) => run.status === 'ready' && run.inference_telemetry !== undefined,
-    ) ?? detail.recent_runs.find((run) => run.status === 'ready');
+    (latestCommit !== undefined
+      ? detail.recent_runs.find((run) => run.status === 'ready' && run.commit_sha === latestCommit)
+      : undefined) ?? detail.recent_runs.find((run) => run.status === 'ready');
   if (latestReady === undefined) {
     return undefined;
   }

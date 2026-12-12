@@ -129,12 +129,31 @@ export function splitFrontmatter(rawMarkdown: string): SplitMarkdownDocument {
 
 function unquoteYamlScalar(raw: string): string {
   const trimmed = raw.trim();
-  if (
-    trimmed.length >= 2 &&
-    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-      (trimmed.startsWith("'") && trimmed.endsWith("'")))
-  ) {
-    return trimmed.slice(1, -1).replaceAll('\\"', '"').replaceAll("\\'", "'");
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (typeof parsed === 'string') {
+        return parsed;
+      }
+    } catch {
+      // Fall through to permissive unescape for non-JSON YAML double-quoted strings.
+    }
+    return trimmed.slice(1, -1).replaceAll('\\"', '"').replaceAll('\\\\', '\\');
+  }
+  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1).replaceAll("''", "'").replaceAll("\\'", "'");
+  }
+  return trimmed;
+}
+
+function stripUnquotedComment(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"') || trimmed.startsWith("'")) {
+    return trimmed;
+  }
+  const commentMatch = /\s+#/.exec(trimmed);
+  if (commentMatch !== null) {
+    return trimmed.slice(0, commentMatch.index).trim();
   }
   return trimmed;
 }
@@ -159,6 +178,27 @@ type ActiveBlock =
   | 'assessment'
   | 'assessment_cartridges';
 
+function hasAssessmentData(assessment: MutableAssessment): boolean {
+  return (
+    assessment.completed_at !== undefined ||
+    assessment.overall_ms !== undefined ||
+    assessment.inference_ms !== undefined ||
+    assessment.decode_tok_s !== undefined ||
+    assessment.avg_ttft_ms !== undefined ||
+    assessment.turns !== undefined ||
+    assessment.context_prefix_tokens !== undefined ||
+    assessment.peak_prompt_tokens !== undefined ||
+    assessment.total_completion_tokens !== undefined ||
+    assessment.peak_vram_mib !== undefined ||
+    assessment.estimated_cost_usd !== undefined ||
+    assessment.platform !== undefined ||
+    assessment.provider !== undefined ||
+    assessment.model !== undefined ||
+    assessment.cartridge_mode !== undefined ||
+    assessment.cartridges.length > 0
+  );
+}
+
 function parseHeaderLines(lines: readonly string[]): DocumentFrontmatter {
   const out: MutableFrontmatter = { tags: [], sources: [] };
   let block: ActiveBlock = 'none';
@@ -176,6 +216,10 @@ function parseHeaderLines(lines: readonly string[]): DocumentFrontmatter {
     }
 
     block = applyTopLevelLine(trimmed, out);
+  }
+
+  if (out.assessment !== undefined && !hasAssessmentData(out.assessment)) {
+    delete out.assessment;
   }
 
   return out;
@@ -200,7 +244,10 @@ function applyTopLevelLine(trimmed: string, out: MutableFrontmatter): ActiveBloc
     return 'sources';
   }
   if (key === 'assessment') {
-    out.assessment ??= { cartridges: [] };
+    const cleanedVal = stripUnquotedComment(value);
+    if (cleanedVal.length > 0) {
+      return 'none';
+    }
     return 'assessment';
   }
   if (key === 'trust' || key === 'lifecycle') {
@@ -244,7 +291,11 @@ function assignScalarField(key: string, value: string, out: MutableFrontmatter):
 }
 
 function parseFiniteNumber(raw: string): number | undefined {
-  const n = Number(raw);
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  const n = Number(trimmed);
   return Number.isFinite(n) && n >= 0 ? n : undefined;
 }
 
@@ -295,7 +346,7 @@ function applyAssessmentLine(
   const target = out.assessment;
   if (trimmed.startsWith('-')) {
     if (block === 'assessment_cartridges') {
-      const item = unquoteYamlScalar(trimmed.slice(1));
+      const item = unquoteYamlScalar(stripUnquotedComment(trimmed.slice(1)));
       if (item.length > 0) {
         target.cartridges.push(item);
       }
@@ -308,7 +359,7 @@ function applyAssessmentLine(
     return 'assessment';
   }
   const subKey = trimmed.slice(0, colonIdx).trim();
-  const rawVal = trimmed.slice(colonIdx + 1).trim();
+  const rawVal = stripUnquotedComment(trimmed.slice(colonIdx + 1));
   if (subKey === 'cartridges') {
     if (rawVal.startsWith('[') && rawVal.endsWith(']')) {
       target.cartridges.push(...parseInlineArray(rawVal));

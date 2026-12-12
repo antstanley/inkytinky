@@ -925,6 +925,15 @@ mod tests {
         bad_telemetry.routed_chunks = vec!["   ".to_owned()];
         assert!(bad_telemetry.validate().is_err());
 
+        // Platform length boundary: 256 bytes valid, 257 bytes or blank rejected.
+        bad_telemetry.routed_chunks = vec!["core_curated".to_owned()];
+        bad_telemetry.inference_platform = Some("a".repeat(INFERENCE_PLATFORM_BYTES_MAX));
+        assert!(bad_telemetry.validate().is_ok());
+        bad_telemetry.inference_platform = Some("a".repeat(INFERENCE_PLATFORM_BYTES_MAX + 1));
+        assert!(bad_telemetry.validate().is_err());
+        bad_telemetry.inference_platform = Some("   ".to_owned());
+        assert!(bad_telemetry.validate().is_err());
+
         // Legacy DynamoDB items without inference_telemetry still deserialize cleanly.
         let legacy_json = serde_json::json!({
             "run_id": "run-legacy-1",

@@ -8,7 +8,7 @@
   import {
     assessmentFromLatestRun,
     formatDurationMs,
-    formatEstimatedCostUsd,
+    formatRunTelemetrySummary,
   } from '#lib/projects/telemetry.ts';
   import {
     FORGE_LABELS,
@@ -287,17 +287,7 @@
                       </td>
                       <td>
                         {#if tel !== undefined}
-                          <code>
-                            {#if tel.avg_decode_tok_s_x100 !== undefined}
-                              {(tel.avg_decode_tok_s_x100 / 100).toFixed(1)} tok/s
-                            {/if}
-                            {#if tel.estimated_cost_micro_usd !== undefined}
-                              · {formatEstimatedCostUsd(tel.estimated_cost_micro_usd / 1_000_000)}
-                            {/if}
-                            {#if tel.routed_chunks.length > 0}
-                              · {tel.routed_chunks.join(', ')}
-                            {/if}
-                          </code>
+                          <code>{formatRunTelemetrySummary(tel)}</code>
                         {:else}
                           —
                         {/if}
