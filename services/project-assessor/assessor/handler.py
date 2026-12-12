@@ -140,15 +140,19 @@ def _build_nanus_prompt(
     output_md_path: Path,
     output_json_path: Path,
 ) -> str:
-    sample_corpus = "\n".join(f"- {p}" for p in corpus_catalog[:400])
+    # Exclude opaque auto-expanded hash stubs (`notes/expanded/`) from the prompt listing so every
+    # agent turn stays compact and fast to prefill; `known_paths` still admits all corpus paths.
+    curated_corpus = [p for p in corpus_catalog if not p.startswith("notes/expanded/")]
+    sample_corpus = "\n".join(f"- {p}" for p in curated_corpus[:250])
     return (
         "You are assessing an open-source Inkling 2 Mini ecosystem repository.\n"
         f"Repository URL: {msg['canonical_repo_url']}\n"
         f"Verified commit SHA: {msg['commit_sha']}\n"
         f"Workspace repository directory (read-only source): repo/ ({repo_dir})\n\n"
         "Tasks:\n"
-        "1. Deeply inspect the files under repo/ (README, docs/, benchmark scripts, eval harnesses, "
-        "build files, shaders/kernels, and KV/memory management code). Do not modify files in repo/.\n"
+        "1. Inspect the key files under repo/ (README, docs/, build manifests, benchmark/eval "
+        "results, and targeted sections of core kernels/KV code; avoid dumping entire huge source "
+        "files verbatim). Do not modify files in repo/.\n"
         "2. Write a thorough OKF v0.2 Markdown project report strictly following the canonical "
         "template below to:\n"
         f"   project.md ({output_md_path})\n"
