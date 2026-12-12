@@ -5,7 +5,6 @@ import { CdnConstruct } from './cdn-construct.js';
 import { ComputeConstruct } from './compute-construct.js';
 import type { PortalStackConfig } from './config.js';
 import { IndexingConstruct } from './indexing-construct.js';
-import { InferenceConstruct } from './inference-construct.js';
 import { ProjectsConstruct } from './projects-construct.js';
 import { StorageConstruct } from './storage-construct.js';
 
@@ -16,10 +15,12 @@ export interface PortalStackProps extends StackProps {
 
 /**
  * Root AWS CDK stack composing storage, compute, S3/SQS indexing, and single CloudFront CDN.
+ *
+ * GPU inference networking (`InferenceNetworkStack`) and EC2/LMI compute (`InferenceGpuStack`)
+ * live in separate stacks so portal deploys never block on or roll back with EC2 GPU capacity.
  */
 export class PortalStack extends Stack {
   public readonly storage: StorageConstruct;
-  public readonly inference?: InferenceConstruct;
   public readonly projects: ProjectsConstruct;
   public readonly compute: ComputeConstruct;
   public readonly indexing: IndexingConstruct;
@@ -33,12 +34,9 @@ export class PortalStack extends Stack {
       envName: config.envName,
     });
 
-    if (config.enableGpuInference) {
-      this.inference = new InferenceConstruct(this, 'Inference', { config });
-    }
-
-    const inferenceLambdaArn =
-      this.inference?.publishedFunctionArn ?? config.sharedInferenceLambdaArn;
+    const inferenceLambdaArn = config.enableGpuInference
+      ? `arn:${this.partition}:lambda:${this.region}:${this.account}:function:inky-lambda-gpu-${config.envName}:$LATEST.PUBLISHED`
+      : config.sharedInferenceLambdaArn;
 
     this.projects = new ProjectsConstruct(this, 'Projects', {
       config,
@@ -119,15 +117,11 @@ export class PortalStack extends Stack {
       description: 'Stage-3 daily project refresh watcher Lambda name',
     });
 
-    if (this.inference !== undefined) {
+    if (inferenceLambdaArn !== undefined) {
       new CfnOutput(this, 'InferenceFunctionArn', {
-        value: this.inference.publishedFunctionArn,
+        value: inferenceLambdaArn,
         description:
           'Published ARN ($LATEST.PUBLISHED) of the private scale-to-zero GPU inference Lambda',
-      });
-      new CfnOutput(this, 'InferenceCapacityProviderArn', {
-        value: this.inference.capacityProviderArn,
-        description: 'AWS Lambda Managed Instances GPU Capacity Provider ARN',
       });
     }
   }
