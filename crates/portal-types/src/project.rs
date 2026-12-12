@@ -527,6 +527,41 @@ impl From<&ProjectRecord> for ProjectSummary {
     }
 }
 
+/// Cartridge loading strategy inside `inky-lambda-gpu-prod`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InferenceCartridgeMode {
+    /// Tiered Router v2 (`IRX1`) Macro-RAG chunk pool.
+    Pool,
+    /// Single monolithic `.ikv` cartridge loaded in VRAM.
+    Monolithic,
+    /// Base model weights only with no mounted `.ikv` cartridge.
+    None,
+}
+
+/// Optional aggregate Inkling 2 Mini GPU telemetry persisted on `AssessmentRunSummary`.
+///
+/// Uses exact integer units so `AssessmentRunSummary` and `ProjectDetailResponse` preserve `Eq`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssessmentInferenceTelemetry {
+    /// Cartridge loading mode active during the run.
+    pub cartridge_mode: InferenceCartridgeMode,
+    /// Routed `.ikv` chunk identifiers pinned during the run (bounded at 8).
+    pub routed_chunks: Vec<String>,
+    /// Total inference turns executed during the assessment run (`>= 1`).
+    pub total_turns: u32,
+    /// Mean time-to-first-token across turns in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_ttft_ms: Option<u64>,
+    /// Mean decode throughput in hundredths of tokens per second (`8440` == `84.40 tok/s`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_decode_tok_s_x100: Option<u32>,
+    /// Peak active KV + index VRAM footprint in MiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_active_vram_mib: Option<u32>,
+}
+
 /// Audit summary of one Stage-1 verification or Stage-2 `nanus` assessment execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -556,6 +591,9 @@ pub struct AssessmentRunSummary {
     /// Optional run completion timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<Timestamp>,
+    /// Optional aggregate GPU inference telemetry recorded when Stage 2 ran on `inky-lambda-gpu-prod`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_telemetry: Option<AssessmentInferenceTelemetry>,
 }
 
 /// Public request payload for `POST /api/v1/projects`.
@@ -755,5 +793,66 @@ mod tests {
         assert!(GitCommitSha::parse("a".repeat(39)).is_err());
         assert!(GitCommitSha::parse("A".repeat(40)).is_err());
         assert!(GitCommitSha::parse("g".repeat(40)).is_err());
+    }
+
+    #[test]
+    fn assessment_run_summary_round_trips_with_and_without_inference_telemetry() {
+        let slug = ProjectSlug::parse("github-antstanley-inky-lambda").unwrap();
+        let started_at = Timestamp::parse("2026-12-12T09:00:00Z").unwrap();
+        let completed_at = Timestamp::parse("2026-12-12T09:04:12Z").unwrap();
+
+        let with_telemetry = AssessmentRunSummary {
+            run_id: "run-gpu-1".to_owned(),
+            slug: slug.clone(),
+            trigger: AssessmentTrigger::Submission,
+            status: ProjectStatus::Ready,
+            commit_sha: Some(GitCommitSha::parse("a".repeat(40)).unwrap()),
+            duration_ms: Some(252_000),
+            error_code: None,
+            message: None,
+            started_at: started_at.clone(),
+            completed_at: Some(completed_at),
+            inference_telemetry: Some(AssessmentInferenceTelemetry {
+                cartridge_mode: InferenceCartridgeMode::Pool,
+                routed_chunks: vec!["core_curated".to_owned(), "chunk_042".to_owned()],
+                total_turns: 9,
+                avg_ttft_ms: Some(192),
+                avg_decode_tok_s_x100: Some(8_440),
+                peak_active_vram_mib: Some(455),
+            }),
+        };
+
+        let json = serde_json::to_string(&with_telemetry).unwrap();
+        assert!(json.contains("\"cartridge_mode\":\"pool\""));
+        assert!(json.contains("\"avg_decode_tok_s_x100\":8440"));
+        let decoded: AssessmentRunSummary = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, with_telemetry);
+
+        // Legacy DynamoDB items without inference_telemetry still deserialize cleanly.
+        let legacy_json = serde_json::json!({
+            "run_id": "run-legacy-1",
+            "slug": slug.as_str(),
+            "trigger": "daily_refresh",
+            "status": "ready",
+            "started_at": started_at.as_str(),
+        });
+        let legacy: AssessmentRunSummary = serde_json::from_value(legacy_json).unwrap();
+        assert!(legacy.inference_telemetry.is_none());
+
+        // Unknown fields on telemetry are rejected by deny_unknown_fields.
+        let bad_json = serde_json::json!({
+            "run_id": "run-bad-1",
+            "slug": slug.as_str(),
+            "trigger": "submission",
+            "status": "ready",
+            "started_at": started_at.as_str(),
+            "inference_telemetry": {
+                "cartridge_mode": "pool",
+                "routed_chunks": [],
+                "total_turns": 1,
+                "unexpected": true
+            }
+        });
+        assert!(serde_json::from_value::<AssessmentRunSummary>(bad_json).is_err());
     }
 }

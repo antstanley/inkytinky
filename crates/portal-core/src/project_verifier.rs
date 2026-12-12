@@ -209,6 +209,7 @@ where
             message: Some("verified public repository; dispatched to Stage-2 microVM".to_owned()),
             started_at: now.clone(),
             completed_at: None,
+            inference_telemetry: None,
         };
         self.store.record_assessment_run(&run).await?;
         assert_eq!(assess_msg.commit_sha, head_commit);
@@ -239,6 +240,7 @@ where
             message: Some(reason.to_owned()),
             started_at: now.clone(),
             completed_at: Some(now.clone()),
+            inference_telemetry: None,
         };
         self.store.record_assessment_run(&run).await?;
         Ok(VerifyOutcome::Rejected {
