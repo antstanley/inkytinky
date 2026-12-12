@@ -310,7 +310,8 @@ describe('PortalStack CDK topology and security boundaries', () => {
       ]),
     });
 
-    // Stage-2 FIFO assess queue + bounded concurrency ESM (batchSize 1, maxConcurrency 3).
+    // Stage-2 FIFO assess queue + bounded concurrency ESM (batchSize 1, AWS ESM floor maxConcurrency 2;
+    // strict 1-at-a-time execution is enforced by SQS FIFO single MessageGroupId = "project-assess").
     template.hasResourceProperties('AWS::SQS::Queue', {
       FifoQueue: true,
       VisibilityTimeout: 1080,
@@ -318,7 +319,7 @@ describe('PortalStack CDK topology and security boundaries', () => {
     });
     template.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
       BatchSize: 1,
-      ScalingConfig: { MaximumConcurrency: 3 },
+      ScalingConfig: { MaximumConcurrency: 2 },
       FunctionResponseTypes: ['ReportBatchItemFailures'],
     });
 
@@ -548,5 +549,295 @@ describe('PortalStack custom domain, ACM certificate, and Route 53 aliases', () 
       },
     });
     t.hasOutput('PublicUrl', { Value: 'https://example.dev' });
+  });
+});
+
+describe('InferenceConstruct and shared GPU inference topology', () => {
+  const TEST_ECR_IMAGE =
+    '977033859625.dkr.ecr.us-east-1.amazonaws.com/inky-lambda:v0.2.0-pool-stream-tools';
+  const TEST_SHARED_GPU_ARN =
+    'arn:aws:lambda:us-east-1:977033859625:function:inky-lambda-gpu-prod:$LATEST.PUBLISHED';
+
+  const baseConfig = {
+    signingPublicKeyPem: TEST_PUBLIC_KEY_PEM,
+    signingKeySecretArn: 'arn:aws:secretsmanager:us-east-1:123456789012:secret:signing-key-abc',
+    originVerifySecretArn: 'arn:aws:secretsmanager:us-east-1:123456789012:secret:origin-verify-xyz',
+    originVerifyHeaderValue: 'test-origin-verify-header-value',
+  };
+
+  it('provisions native L2 GPU CapacityProvider, PRIVATE_ISOLATED VPC, S3 Gateway Endpoint, and read-only IAM in prod', () => {
+    const app = new App();
+    const config = parsePortalStackConfig({
+      ...baseConfig,
+      envName: 'prod',
+      enableGpuInference: true,
+      inferenceImageUri: TEST_ECR_IMAGE,
+      nanusProvider: 'inkling-2-mini',
+      nanusModel: 'inkling-2-mini',
+    });
+    expect(config.inferenceMemoryMib).toBe(24_576);
+    expect(config.inferenceMemoryGibPerVcpu).toBe(8.0);
+    expect(config.nanusBaseUrl).toBeUndefined();
+
+    const stack = new PortalStack(app, 'GpuProdPortalStack', {
+      config,
+      env: { account: '977033859625', region: 'us-east-1' },
+    });
+    const t = Template.fromStack(stack);
+
+    // Zero Custom Resource Lambdas, zero IGWs, zero NAT Gateways, zero Function URLs.
+    t.resourceCountIs('AWS::CloudFormation::CustomResource', 0);
+    t.resourceCountIs('AWS::EC2::InternetGateway', 0);
+    t.resourceCountIs('AWS::EC2::NatGateway', 0);
+    t.resourceCountIs('AWS::Lambda::Url', 0);
+
+    // Dedicated 10.78.0.0/16 VPC + S3 Gateway Endpoint + zero-inbound SG.
+    t.hasResourceProperties('AWS::EC2::VPC', {
+      CidrBlock: '10.78.0.0/16',
+    });
+    t.resourceCountIs('AWS::EC2::VPCEndpoint', 1);
+    t.hasResourceProperties('AWS::EC2::VPCEndpoint', {
+      VpcEndpointType: 'Gateway',
+    });
+    const sgs = t.findResources('AWS::EC2::SecurityGroup');
+    for (const sg of Object.values(sgs)) {
+      const props = sg.Properties as Record<string, unknown>;
+      expect(props['SecurityGroupIngress']).toBeUndefined();
+    }
+
+    // Native AWS::Lambda::CapacityProvider (x86_64, g6e.xlarge, MaxVCpuCount=12).
+    t.resourceCountIs('AWS::Lambda::CapacityProvider', 1);
+    t.hasResourceProperties('AWS::Lambda::CapacityProvider', {
+      CapacityProviderName: 'inky-lambda-gpu-cp-prod',
+      InstanceRequirements: {
+        Architectures: ['x86_64'],
+        AllowedInstanceTypes: ['g6e.xlarge'],
+      },
+      CapacityProviderScalingConfig: {
+        MaxVCpuCount: 12,
+        ScalingMode: 'Auto',
+      },
+    });
+
+    // Native GPU Lambda function with AcceleratorConfig, CapacityProviderConfig, FunctionScalingConfig.
+    t.hasResourceProperties('AWS::Lambda::Function', {
+      FunctionName: 'inky-lambda-gpu-prod',
+      PackageType: 'Image',
+      Architectures: ['x86_64'],
+      MemorySize: 24576,
+      EphemeralStorage: { Size: 32768 },
+      Timeout: 900,
+      PublishToLatestPublished: true,
+      AcceleratorConfig: {
+        AcceleratorMemorySize: 48,
+      },
+      CapacityProviderConfig: {
+        LambdaManagedInstancesCapacityProviderConfig: {
+          CapacityProviderArn: Match.anyValue(),
+          PerExecutionEnvironmentMaxConcurrency: 1,
+          ExecutionEnvironmentMemoryGiBPerVCpu: 8,
+        },
+      },
+      FunctionScalingConfig: {
+        MinExecutionEnvironments: 0,
+        MaxExecutionEnvironments: 1,
+      },
+      Environment: {
+        Variables: Match.objectLike({
+          INKY_MODE: 'pool',
+          INKY_CARTRIDGE_MODE: 'pool',
+          INKY_HOST_PAGED: '1',
+          INKY_SLAB_PAGES: '256',
+          INKY_SPARSE_LEADERS: '8',
+          INKY_POOL_RAM_BUDGET_GIB: '14',
+          INKY_POOL_TMP_BUDGET_GIB: '24',
+          INKY_MODEL_S3:
+            's3://inky-lambda-models-977033859625-us-east-1/Inkling-2-Mini-Q4_K_M.gguf',
+        }),
+      },
+    });
+
+    // GPU execution role attaches both basic + VPC managed policies and exact-bucket read-only S3.
+    const roles = t.findResources('AWS::IAM::Role');
+    const gpuRoleEntry = Object.entries(roles).find(([id]) =>
+      id.includes('InferenceExecutionRole'),
+    );
+    expect(gpuRoleEntry).toBeDefined();
+    const gpuRoleJson = JSON.stringify(gpuRoleEntry?.[1]);
+    expect(gpuRoleJson).toContain('AWSLambdaBasicExecutionRole');
+    expect(gpuRoleJson).toContain('AWSLambdaVPCAccessExecutionRole');
+
+    const policies = t.findResources('AWS::IAM::Policy');
+    const gpuPolicyEntry = Object.entries(policies).find(([id]) =>
+      id.includes('InferenceExecutionRole'),
+    );
+    expect(gpuPolicyEntry).toBeDefined();
+    const gpuPolicyJson = JSON.stringify(gpuPolicyEntry?.[1]);
+    expect(gpuPolicyJson).toContain('arn:aws:s3:::inky-lambda-models-977033859625-us-east-1');
+    expect(gpuPolicyJson).toContain('s3:GetObject');
+    expect(gpuPolicyJson).toContain('s3:ListBucket');
+    expect(gpuPolicyJson).not.toContain('s3:PutObject');
+    expect(gpuPolicyJson).not.toContain('s3:DeleteObject');
+    expect(gpuPolicyJson).not.toContain('inky-lambda-models-*');
+
+    // Stage-2 assessor configured with 900s on-demand Lambda max timeout, 1080s SQS visibility,
+    // 780s nanus timeout, lambda:InvokeFunction on $LATEST.PUBLISHED, and zero secretsmanager access.
+    t.hasResourceProperties('AWS::SQS::Queue', {
+      FifoQueue: true,
+      VisibilityTimeout: 1080,
+    });
+    t.hasResourceProperties('AWS::Lambda::Function', {
+      Architectures: ['arm64'],
+      MemorySize: 3008,
+      Timeout: 900,
+      Environment: {
+        Variables: Match.objectLike({
+          NANUS_PROVIDER: 'inkling-2-mini',
+          NANUS_INFERENCE_STREAMING: 'true',
+          NANUS_TIMEOUT_SECONDS: '780',
+          NANUS_INFERENCE_LAMBDA_ARN: Match.anyValue(),
+        }),
+      },
+    });
+    const assessorPolicyEntry = Object.entries(policies).find(([id]) =>
+      id.includes('ProjectAssessorLambda'),
+    );
+    expect(assessorPolicyEntry).toBeDefined();
+    const assessorPolicyJson = JSON.stringify(assessorPolicyEntry?.[1]);
+    expect(assessorPolicyJson).toContain('lambda:InvokeFunction');
+    expect(assessorPolicyJson).toContain(':$LATEST.PUBLISHED');
+    expect(assessorPolicyJson).not.toContain('secretsmanager:GetSecretValue');
+
+    t.hasOutput('InferenceFunctionArn', { Value: Match.anyValue() });
+    t.hasOutput('InferenceCapacityProviderArn', { Value: Match.anyValue() });
+  });
+
+  it('wires staging to prod shared GPU Lambda via IAM without provisioning duplicate GPU resources', () => {
+    const app = new App();
+    const config = parsePortalStackConfig({
+      ...baseConfig,
+      envName: 'staging',
+      sharedInferenceLambdaArn: TEST_SHARED_GPU_ARN,
+      nanusProvider: 'inkling-2-mini',
+      nanusModel: 'inkling-2-mini',
+    });
+    const stack = new PortalStack(app, 'SharedGpuStagingStack', { config });
+    const t = Template.fromStack(stack);
+
+    t.resourceCountIs('AWS::Lambda::CapacityProvider', 0);
+    t.resourceCountIs('AWS::EC2::VPC', 0);
+
+    t.hasResourceProperties('AWS::Lambda::Function', {
+      Architectures: ['arm64'],
+      Timeout: 900,
+      Environment: {
+        Variables: Match.objectLike({
+          NANUS_INFERENCE_LAMBDA_ARN: TEST_SHARED_GPU_ARN,
+          NANUS_INFERENCE_STREAMING: 'true',
+          NANUS_TIMEOUT_SECONDS: '780',
+        }),
+      },
+    });
+    const policies = t.findResources('AWS::IAM::Policy');
+    const assessorPolicyEntry = Object.entries(policies).find(([id]) =>
+      id.includes('ProjectAssessorLambda'),
+    );
+    const assessorPolicyJson = JSON.stringify(assessorPolicyEntry?.[1]);
+    expect(assessorPolicyJson).toContain('lambda:InvokeFunction');
+    expect(assessorPolicyJson).toContain(TEST_SHARED_GPU_ARN);
+    expect(assessorPolicyJson).not.toContain('secretsmanager:GetSecretValue');
+  });
+
+  it('enforces GPU config invariants and supports digest-pinned ECR image URIs', () => {
+    const digestApp = new App();
+    const digestConfig = parsePortalStackConfig({
+      ...baseConfig,
+      envName: 'prod',
+      enableGpuInference: true,
+      inferenceImageUri:
+        '977033859625.dkr.ecr.us-east-1.amazonaws.com/org/inky-lambda@sha256:' + 'a'.repeat(64),
+      inferenceCartridgeMode: 'monolithic',
+      nanusProvider: 'inkling-2-mini',
+      nanusModel: 'inkling-2-mini',
+    });
+    expect(digestConfig.inferenceMemoryMib).toBe(16_384);
+    expect(digestConfig.inferenceMemoryGibPerVcpu).toBe(4.0);
+    const digestTemplate = Template.fromStack(
+      new PortalStack(digestApp, 'GpuMonoDigestStack', { config: digestConfig }),
+    );
+    digestTemplate.hasResourceProperties('AWS::Lambda::Function', {
+      FunctionName: 'inky-lambda-gpu-prod',
+      MemorySize: 16384,
+      CapacityProviderConfig: {
+        LambdaManagedInstancesCapacityProviderConfig: Match.objectLike({
+          ExecutionEnvironmentMemoryGiBPerVCpu: 4,
+        }),
+      },
+      Environment: {
+        Variables: Match.objectLike({
+          INKY_MODE: 'infer',
+          INKY_CARTRIDGE_MODE: 'monolithic',
+          INKY_IKV_S3:
+            's3://inky-lambda-models-977033859625-us-east-1/cartridges/inkling-research-graph/monolithic/research_notes_684k.ikv',
+        }),
+      },
+    });
+
+    // Mutually exclusive enableGpuInference + sharedInferenceLambdaArn.
+    expect(() =>
+      parsePortalStackConfig({
+        ...baseConfig,
+        enableGpuInference: true,
+        inferenceImageUri: TEST_ECR_IMAGE,
+        sharedInferenceLambdaArn: TEST_SHARED_GPU_ARN,
+      }),
+    ).toThrow(/mutually exclusive/);
+
+    // Missing inferenceImageUri when enableGpuInference is true.
+    expect(() =>
+      parsePortalStackConfig({
+        ...baseConfig,
+        enableGpuInference: true,
+      }),
+    ).toThrow(/inferenceImageUri/);
+
+    // 24 GiB accelerator forbids Bulk-DMA (hostPaged=false) and monolithic cartridges.
+    expect(() =>
+      parsePortalStackConfig({
+        ...baseConfig,
+        inferenceAcceleratorGib: 24,
+        inferenceHostPaged: false,
+      }),
+    ).toThrow(/inferenceHostPaged/);
+    expect(() =>
+      parsePortalStackConfig({
+        ...baseConfig,
+        inferenceAcceleratorGib: 24,
+        inferenceCartridgeMode: 'monolithic',
+      }),
+    ).toThrow(/monolithic/);
+
+    // >16384 MiB container RAM requires >= 8.0 GiB/vCPU on 4-vCPU hosts.
+    expect(() =>
+      parsePortalStackConfig({
+        ...baseConfig,
+        inferenceMemoryMib: 24_576,
+        inferenceMemoryGibPerVcpu: 4.0,
+      }),
+    ).toThrow(/inferenceMemoryGibPerVcpu/);
+
+    // Cap inferenceMaxEnvs strictly at 1 and inferenceMaxVcpu >= 12.
+    expect(() =>
+      parsePortalStackConfig({
+        ...baseConfig,
+        inferenceMaxEnvs: 2,
+      }),
+    ).toThrow();
+    expect(() =>
+      parsePortalStackConfig({
+        ...baseConfig,
+        inferenceMaxVcpu: 4,
+      }),
+    ).toThrow();
   });
 });

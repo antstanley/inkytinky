@@ -2,7 +2,9 @@
 //!
 //! Dispatches Stage-1 verification jobs to `inkling-project-verify` (standard queue with optional
 //! stagger delay) and Stage-2 assessment jobs to `inkling-project-assess.fifo` keyed by
-//! `MessageGroupId = slug` and `MessageDeduplicationId = "<slug>-<commit_sha>"`.
+//! single constant `MessageGroupId = "project-assess"` (strictly serializing Stage-2 executions to
+//! 1 concurrent agent at a time without SQS poller throttling) and
+//! `MessageDeduplicationId = "<slug>-<commit_sha>"`.
 
 use async_trait::async_trait;
 use aws_sdk_sqs::Client as SqsClient;
@@ -10,6 +12,11 @@ use portal_core::CoreError;
 use portal_core::ports::ProjectQueue;
 use portal_types::limits::PROJECT_WATCHER_DELAY_SECONDS_MAX;
 use portal_types::{ProjectAssessMessage, ProjectVerifyMessage};
+
+/// Single constant FIFO message group serializing all Stage-2 assessments to strictly 1 in-flight
+/// execution at a time (matching AWS Lambda's SQS ESM `maxConcurrency >= 2` minimum without
+/// reserved-concurrency throttling).
+const PROJECT_ASSESS_MESSAGE_GROUP_ID: &str = "project-assess";
 
 /// Driven SQS adapter for the two-stage project verification and assessment pipeline.
 pub struct SqsProjectQueue {
@@ -80,9 +87,11 @@ impl ProjectQueue for SqsProjectQueue {
         let body = serde_json::to_string(msg).map_err(|err| CoreError::Internal {
             message: format!("failed serializing ProjectAssessMessage: {err}"),
         })?;
-        // Paired deduplication with DynamoDB lease: FIFO MessageGroupId serializes per-project
-        // assessments, and MessageDeduplicationId coalesces duplicate (slug, commit_sha) dispatches.
-        let group_id = msg.slug.as_str().to_owned();
+        // Paired serialization and deduplication: a single constant FIFO MessageGroupId ensures
+        // SQS delivers strictly 1 in-flight Stage-2 assessment at a time against the single GPU
+        // inference environment, while MessageDeduplicationId coalesces duplicate (slug, commit_sha)
+        // dispatches alongside the DynamoDB lease.
+        let group_id = PROJECT_ASSESS_MESSAGE_GROUP_ID;
         let dedup_id = format!("{}-{}", msg.slug.as_str(), msg.commit_sha.as_str());
         let dedup_clamped = if dedup_id.len() <= 128 {
             dedup_id

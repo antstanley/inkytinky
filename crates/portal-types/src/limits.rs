@@ -188,13 +188,10 @@ pub const PROJECT_VERIFY_TIMEOUT_SECONDS: u64 = 30;
 /// Provisioned arm64 RAM in MiB for `project-verifier-lambda`.
 pub const PROJECT_VERIFY_MEMORY_MIB: u32 = 512;
 
-/// Lambda timeout in seconds for Stage-2 `project-assessor-lambda` container microVM (15 min default).
+/// Lambda timeout in seconds for Stage-2 `project-assessor-lambda` container microVM (15 min AWS on-demand cap).
 pub const PROJECT_ASSESS_TIMEOUT_SECONDS: u64 = 900;
 
-/// Lambda timeout in seconds for Stage-2 `project-assessor-lambda` when GPU inference is enabled (20 min).
-pub const PROJECT_ASSESS_LAMBDA_TIMEOUT_GPU_SECONDS: u64 = 1_200;
-
-/// `DynamoDB` in-flight assessment deduplication lease duration in seconds (`> GPU ASSESS_TIMEOUT` and `> 1_500 s` SQS visibility).
+/// `DynamoDB` in-flight assessment deduplication lease duration in seconds (`> 1_080 s` SQS visibility and `> 900 s` Lambda timeout).
 pub const PROJECT_ASSESS_LEASE_SECONDS: u64 = 1_800;
 
 /// Provisioned arm64 RAM in MiB for `project-assessor-lambda` (account ceiling `3_008 MiB`).
@@ -239,7 +236,6 @@ const _: () = {
     assert!(PROJECT_SUBMIT_GLOBAL_HOURLY_DEFAULT <= PROJECT_SUBMIT_GLOBAL_HOURLY_MAX);
     assert!(PROJECT_SUBMIT_CLIENT_DAILY_DEFAULT <= PROJECT_SUBMIT_CLIENT_DAILY_MAX);
     assert!(PROJECT_ASSESS_LEASE_SECONDS > PROJECT_ASSESS_TIMEOUT_SECONDS);
-    assert!(PROJECT_ASSESS_LEASE_SECONDS > PROJECT_ASSESS_LAMBDA_TIMEOUT_GPU_SECONDS);
     assert!(PROJECT_ASSESS_MAX_CONCURRENCY == 1);
     assert!(PROJECT_WATCHER_DELAY_SECONDS_MAX <= 900);
 };
