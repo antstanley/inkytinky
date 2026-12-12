@@ -259,16 +259,27 @@ def _run_nanus_agent(
         env[nanus_credential_env_var(nanus_cfg.provider)] = api_key
 
     cmd = build_nanus_command(nanus_cfg, config_path, prompt)
-    subprocess.run(
-        cmd,
-        cwd=str(work_dir),
-        stdin=subprocess.DEVNULL,
-        check=True,
-        timeout=nanus_cfg.timeout_seconds,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        subprocess.run(
+            cmd,
+            cwd=str(work_dir),
+            stdin=subprocess.DEVNULL,
+            check=True,
+            timeout=nanus_cfg.timeout_seconds,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        stderr_tail = (exc.stderr or "").strip()[-4096:]
+        stdout_tail = (exc.stdout or "").strip()[-2048:]
+        logger.error(
+            "nanus exited with code %s; stderr=%r; stdout=%r",
+            exc.returncode,
+            stderr_tail,
+            stdout_tail,
+        )
+        raise
 
 
 def _load_secret(secrets_client: Any, secret_arn: str, *, optional: bool) -> str | None:
