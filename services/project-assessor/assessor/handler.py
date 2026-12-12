@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -14,6 +15,10 @@ from typing import Any
 
 import boto3
 
+from assessor.lambda_proxy import (
+    INFERENCE_PROXY_READ_TIMEOUT_SECONDS,
+    LambdaOpenAiProxy,
+)
 from assessor.validate import (
     NanusRuntimeConfig,
     TaxonomyNormalizer,
@@ -36,10 +41,51 @@ DEFAULT_TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "config" / "pro
 CORPUS_CATALOG_DOCS_MAX = 2_500
 CORPUS_LIST_PAGES_MAX = 50
 DEFAULT_SQS_MAX_RECEIVE_COUNT = 3
+ROUTING_QUERY_BYTES_MAX = 2_048
 
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def extract_routing_query(repo_dir: Path, slug: str, max_bytes: int = ROUTING_QUERY_BYTES_MAX) -> str:
+    """Deterministically builds a bounded Turn-1 Router v2 query from repo slug, README, and top files."""
+    parts: list[str] = [f"Project: {slug}"]
+    if repo_dir.is_dir():
+        top_entries = sorted(p.name for p in repo_dir.iterdir() if not p.name.startswith("."))[:32]
+        if top_entries:
+            parts.append("Files: " + ", ".join(top_entries))
+        for readme_name in ("README.md", "README.MD", "readme.md", "README.rst", "README.txt", "README"):
+            candidate = repo_dir / readme_name
+            if candidate.is_file():
+                try:
+                    raw = candidate.read_bytes()[:4096].decode("utf-8", errors="ignore")
+                except OSError:
+                    raw = ""
+                cleaned = " ".join(line.strip() for line in raw.splitlines() if line.strip())
+                if cleaned:
+                    parts.append(cleaned)
+                break
+    combined = "\n".join(parts)
+    encoded = combined.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return combined
+    return encoded[:max_bytes].decode("utf-8", errors="ignore").rstrip()
+
+
+def _create_lambda_client() -> Any:
+    try:
+        from botocore.config import Config as BotocoreConfig
+
+        return boto3.client(
+            "lambda",
+            config=BotocoreConfig(
+                read_timeout=INFERENCE_PROXY_READ_TIMEOUT_SECONDS,
+                retries={"max_attempts": 1},
+            ),
+        )
+    except Exception:
+        return boto3.client("lambda")
 
 
 def _build_nanus_prompt(
@@ -275,6 +321,7 @@ def _process_record(
     corpus_bucket: str,
     llm_secret_arn: str,
     *,
+    lambda_client: Any = None,
     receive_count: int = 1,
     max_receive_count: int = DEFAULT_SQS_MAX_RECEIVE_COUNT,
 ) -> dict[str, Any]:
@@ -300,6 +347,7 @@ def _process_record(
     repo_dir = work_dir / "repo"
     output_md_path = work_dir / "project.md"
     output_json_path = work_dir / "assessment.json"
+    inference_telemetry: dict[str, Any] | None = None
 
     try:
         work_dir.mkdir(parents=True, exist_ok=True)
@@ -312,11 +360,6 @@ def _process_record(
         known_paths = set(corpus_catalog) if corpus_catalog else None
 
         nanus_cfg = load_nanus_config()
-        api_key = _load_secret(
-            secrets,
-            llm_secret_arn,
-            optional=nanus_cfg.is_custom_provider,
-        )
         prompt_msg = {**validated_msg, "commit_sha": actual_sha}
         prompt = _build_nanus_prompt(
             msg=prompt_msg,
@@ -327,12 +370,40 @@ def _process_record(
             output_md_path=output_md_path,
             output_json_path=output_json_path,
         )
-        _run_nanus_agent(
-            prompt=prompt,
-            work_dir=work_dir,
-            api_key=api_key,
-            nanus_cfg=nanus_cfg,
-        )
+
+        if nanus_cfg.uses_gpu_lambda_proxy:
+            assert nanus_cfg.inference_lambda_arn is not None
+            routing_query = extract_routing_query(repo_dir, slug)
+            client = lambda_client if lambda_client is not None else _create_lambda_client()
+            with LambdaOpenAiProxy(
+                client,
+                nanus_cfg.inference_lambda_arn,
+                session_id=run_id,
+                routing_query=routing_query,
+                streaming=nanus_cfg.inference_streaming,
+            ) as proxy:
+                try:
+                    effective_cfg = dataclasses.replace(nanus_cfg, base_url=proxy.base_url)
+                    _run_nanus_agent(
+                        prompt=prompt,
+                        work_dir=work_dir,
+                        api_key=None,
+                        nanus_cfg=effective_cfg,
+                    )
+                finally:
+                    inference_telemetry = proxy.telemetry_summary()
+        else:
+            api_key = _load_secret(
+                secrets,
+                llm_secret_arn,
+                optional=nanus_cfg.is_custom_provider,
+            )
+            _run_nanus_agent(
+                prompt=prompt,
+                work_dir=work_dir,
+                api_key=api_key,
+                nanus_cfg=nanus_cfg,
+            )
 
         raw_output = json.loads(output_json_path.read_text(encoding="utf-8"))
         validated = validate_assessment_output(raw_output, taxonomy, known_paths)
@@ -383,21 +454,20 @@ def _process_record(
             logger.warning("Lease superseded before commit for slug=%s run_id=%s", slug, run_id)
             return {"slug": slug, "status": "skipped_stale_lease"}
 
-        _put_run_record(
-            dynamo,
-            table_name,
-            {
-                "run_id": run_id,
-                "slug": slug,
-                "trigger": validated_msg["trigger"],
-                "status": "ready",
-                "commit_sha": actual_sha,
-                "duration_ms": duration_ms,
-                "message": f"assessed with nanus ({nanus_cfg.provider}/{nanus_cfg.model})",
-                "started_at": validated_msg["enqueued_at"],
-                "completed_at": now_iso,
-            },
-        )
+        run_summary: dict[str, Any] = {
+            "run_id": run_id,
+            "slug": slug,
+            "trigger": validated_msg["trigger"],
+            "status": "ready",
+            "commit_sha": actual_sha,
+            "duration_ms": duration_ms,
+            "message": f"assessed with nanus ({nanus_cfg.provider}/{nanus_cfg.model})",
+            "started_at": validated_msg["enqueued_at"],
+            "completed_at": now_iso,
+        }
+        if inference_telemetry is not None:
+            run_summary["inference_telemetry"] = inference_telemetry
+        _put_run_record(dynamo, table_name, run_summary)
         return {"slug": slug, "status": "ready", "corpus_path": corpus_path}
     except Exception as exc:
         now_iso = _now_iso()
@@ -420,22 +490,21 @@ def _process_record(
             record.pop("assessment_lease_run_id", None)
             record.pop("assessment_lease_expires_at", None)
             _put_project_record(dynamo, table_name, record, expected_lease_run_id=run_id)
-        _put_run_record(
-            dynamo,
-            table_name,
-            {
-                "run_id": f"{run_id}-a{receive_count}" if not is_final_attempt else run_id,
-                "slug": slug,
-                "trigger": validated_msg["trigger"],
-                "status": "failed",
-                "commit_sha": commit_sha,
-                "duration_ms": duration_ms,
-                "error_code": "internal_error",
-                "message": reason,
-                "started_at": validated_msg["enqueued_at"],
-                "completed_at": now_iso,
-            },
-        )
+        failed_run: dict[str, Any] = {
+            "run_id": f"{run_id}-a{receive_count}" if not is_final_attempt else run_id,
+            "slug": slug,
+            "trigger": validated_msg["trigger"],
+            "status": "failed",
+            "commit_sha": commit_sha,
+            "duration_ms": duration_ms,
+            "error_code": "internal_error",
+            "message": reason,
+            "started_at": validated_msg["enqueued_at"],
+            "completed_at": now_iso,
+        }
+        if inference_telemetry is not None:
+            failed_run["inference_telemetry"] = inference_telemetry
+        _put_run_record(dynamo, table_name, failed_run)
         raise
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -496,7 +565,8 @@ def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
 
     dynamo = boto3.client("dynamodb")
     s3 = boto3.client("s3")
-    secrets = boto3.client("secretsmanager")
+    secrets = boto3.client("secretsmanager") if llm_secret_arn.strip() else None
+    lambda_client = _create_lambda_client() if os.environ.get("NANUS_INFERENCE_LAMBDA_ARN", "").strip() else None
 
     failures: list[dict[str, str]] = []
     for sqs_record in event.get("Records", []):
@@ -516,6 +586,7 @@ def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                 table_name,
                 corpus_bucket,
                 llm_secret_arn,
+                lambda_client=lambda_client,
                 receive_count=receive_count,
                 max_receive_count=max_receive_count,
             )

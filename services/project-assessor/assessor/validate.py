@@ -18,7 +18,12 @@ NANUS_VERSION = "v0.1.0"
 NANUS_COMMIT = "81f2788105f51dd0d0231e567a2f23ae67e955ba"
 NANUS_BUILTIN_PROVIDERS = frozenset({"deepseek", "zai", "anthropic", "openai", "inception"})
 NANUS_ALLOWED_CONTEXT_MODES = frozenset({"managed", "legacy"})
+NANUS_DEFAULT_GPU_CONTEXT_BUDGET = 65_536
+NANUS_DEFAULT_GPU_TIMEOUT_SECONDS = 780
 NANUS_CUSTOM_PROVIDER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+INFERENCE_LAMBDA_ARN_RE = re.compile(
+    r"^arn:aws:lambda:[a-z0-9-]+:\d{12}:function:[a-zA-Z0-9-_]+:\$LATEST\.PUBLISHED$"
+)
 PROJECT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,126}[a-z0-9]$")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 GIT_COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -87,11 +92,18 @@ class NanusRuntimeConfig:
     stream_usage: bool = True
     context_budget: int | None = None
     max_tokens: int | None = None
+    inference_lambda_arn: str | None = None
+    inference_streaming: bool = True
 
     @property
     def is_custom_provider(self) -> bool:
         """Returns True when `provider` maps to a `[providers.<name>]` openai-chat-completions table."""
         return self.provider not in NANUS_BUILTIN_PROVIDERS
+
+    @property
+    def uses_gpu_lambda_proxy(self) -> bool:
+        """Returns True when `nanus` routes through the in-process IAM Lambda loopback proxy."""
+        return self.inference_lambda_arn is not None
 
 
 def nanus_credential_env_var(provider: str) -> str:
@@ -127,8 +139,17 @@ def load_nanus_config(env: dict[str, str] | None = None) -> NanusRuntimeConfig:
     model = source.get("NANUS_MODEL", "claude-sonnet-4-20250514").strip() or "claude-sonnet-4-20250514"
     raw_base = source.get("NANUS_BASE_URL", "").strip()
     base_url = raw_base if raw_base else None
+    raw_lambda_arn = source.get("NANUS_INFERENCE_LAMBDA_ARN", "").strip()
+    inference_lambda_arn = raw_lambda_arn if raw_lambda_arn else None
+    if inference_lambda_arn is not None and not INFERENCE_LAMBDA_ARN_RE.match(inference_lambda_arn):
+        raise ValueError(
+            "NANUS_INFERENCE_LAMBDA_ARN must be a published Lambda ARN ending in :$LATEST.PUBLISHED"
+        )
+    inference_streaming = _parse_bool_env(source.get("NANUS_INFERENCE_STREAMING"), default=True)
+
     binary = source.get("NANUS_BIN", "nanus").strip() or "nanus"
-    timeout_seconds = int(source.get("NANUS_TIMEOUT_SECONDS", "720"))
+    default_timeout = NANUS_DEFAULT_GPU_TIMEOUT_SECONDS if inference_lambda_arn is not None else 720
+    timeout_seconds = int(source.get("NANUS_TIMEOUT_SECONDS", str(default_timeout)))
     if timeout_seconds < 30 or timeout_seconds > 840:
         raise ValueError(f"NANUS_TIMEOUT_SECONDS {timeout_seconds} outside 30..=840")
 
@@ -140,6 +161,8 @@ def load_nanus_config(env: dict[str, str] | None = None) -> NanusRuntimeConfig:
 
     stream_usage = _parse_bool_env(source.get("NANUS_STREAM_USAGE"), default=True)
     context_budget = _parse_optional_positive_int(source.get("NANUS_CONTEXT_BUDGET"), "NANUS_CONTEXT_BUDGET")
+    if context_budget is None and inference_lambda_arn is not None:
+        context_budget = NANUS_DEFAULT_GPU_CONTEXT_BUDGET
     max_tokens = _parse_optional_positive_int(source.get("NANUS_MAX_TOKENS"), "NANUS_MAX_TOKENS")
 
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in model):
@@ -150,7 +173,13 @@ def load_nanus_config(env: dict[str, str] | None = None) -> NanusRuntimeConfig:
             raise ValueError(
                 f"Custom NANUS_PROVIDER {provider!r} must match ^[a-z0-9][a-z0-9_-]{{0,63}}$"
             )
-        if base_url is None or not (base_url.startswith("http://") or base_url.startswith("https://")):
+        allow_omitted_base_url = inference_lambda_arn is not None and provider == "inkling-2-mini"
+        if base_url is None:
+            if not allow_omitted_base_url:
+                raise ValueError(
+                    f"Custom openai-chat-completions provider {provider!r} requires an http:// or https:// NANUS_BASE_URL"
+                )
+        elif not (base_url.startswith("http://") or base_url.startswith("https://")):
             raise ValueError(
                 f"Custom openai-chat-completions provider {provider!r} requires an http:// or https:// NANUS_BASE_URL"
             )
@@ -167,6 +196,8 @@ def load_nanus_config(env: dict[str, str] | None = None) -> NanusRuntimeConfig:
         stream_usage=stream_usage,
         context_budget=context_budget,
         max_tokens=max_tokens,
+        inference_lambda_arn=inference_lambda_arn,
+        inference_streaming=inference_streaming,
     )
 
 
