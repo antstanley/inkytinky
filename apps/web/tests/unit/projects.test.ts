@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { getProject, getProjectMatrix, submitProject } from '#lib/api/client.ts';
+import { splitFrontmatter } from '#lib/markdown/frontmatter.ts';
+import {
+  formatContextSummary,
+  formatDurationMs,
+  formatEstimatedCostUsd,
+} from '#lib/projects/telemetry.ts';
 import { parseClientRepoUrl } from '#lib/projects/url.ts';
 
 describe('parseClientRepoUrl', () => {
@@ -190,6 +196,13 @@ describe('Projects API client validation', () => {
                 avg_ttft_ms: 192,
                 avg_decode_tok_s_x100: 8440,
                 peak_active_vram_mib: 455,
+                inference_duration_ms: 190_000,
+                context_prefix_tokens: 457_754,
+                peak_prompt_tokens: 24_927,
+                total_completion_tokens: 5_038,
+                estimated_cost_micro_usd: 145_500,
+                inference_platform:
+                  'AWS Lambda Managed Instances · g6e.2xlarge (NVIDIA L40S 48 GiB, us-east-1)',
               },
             },
           ],
@@ -249,6 +262,53 @@ describe('Projects API client validation', () => {
         );
       const badRes = await getProject('github-antstanley-inky-lambda', { fetch: badFetch });
       expect(badRes.ok).toBe(false);
+    }
+  });
+
+  it('parses injected assessment YAML frontmatter and formats telemetry fields', () => {
+    const md = [
+      '---',
+      'type: project',
+      'title: "inky-lambda"',
+      'resource: "https://github.com/antstanley/inky-lambda"',
+      'assessment:',
+      '  completed_at: "2026-12-12T22:10:05Z"',
+      '  overall_ms: 240000',
+      '  inference_ms: 190000',
+      '  decode_tok_s: 82.53',
+      '  avg_ttft_ms: 25850',
+      '  turns: 6',
+      '  context_prefix_tokens: 457754',
+      '  peak_prompt_tokens: 24927',
+      '  total_completion_tokens: 5038',
+      '  peak_vram_mib: 633',
+      '  estimated_cost_usd: 0.1455',
+      '  platform: "AWS Lambda Managed Instances · g6e.2xlarge (NVIDIA L40S 48 GiB, us-east-1)"',
+      '  model: "inkling-2-mini"',
+      '  cartridge_mode: "pool"',
+      '  cartridges:',
+      '    - "core_curated"',
+      '    - "web_01"',
+      '---',
+      '',
+      '# inky-lambda',
+    ].join('\n');
+
+    const parsed = splitFrontmatter(md);
+    expect(parsed.hasFrontmatter).toBe(true);
+    expect(parsed.metadata.assessment).toBeDefined();
+    if (parsed.metadata.assessment !== undefined) {
+      expect(parsed.metadata.assessment.completed_at).toBe('2026-12-12T22:10:05Z');
+      expect(parsed.metadata.assessment.decode_tok_s).toBe(82.53);
+      expect(parsed.metadata.assessment.cartridges).toEqual(['core_curated', 'web_01']);
+      expect(formatDurationMs(parsed.metadata.assessment.overall_ms)).toBe('4m 0s');
+      expect(formatDurationMs(parsed.metadata.assessment.inference_ms)).toBe('3m 10s');
+      expect(formatEstimatedCostUsd(parsed.metadata.assessment.estimated_cost_usd)).toBe(
+        '~$0.1455',
+      );
+      expect(formatContextSummary(parsed.metadata.assessment)).toBe(
+        '457,754 cartridge prefix · 24,927 peak prompt · 5,038 output tok',
+      );
     }
   });
 });

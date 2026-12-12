@@ -6,6 +6,11 @@
   import { PROJECT_POLL_INTERVAL_MS } from '#lib/limits.ts';
   import { type LoadedDocument, documentLoader } from '#lib/markdown/loader.ts';
   import {
+    assessmentFromLatestRun,
+    formatDurationMs,
+    formatEstimatedCostUsd,
+  } from '#lib/projects/telemetry.ts';
+  import {
     FORGE_LABELS,
     PROJECT_STATUS_META,
     formatDimensionKey,
@@ -118,6 +123,8 @@
       controller.abort();
     };
   });
+
+  let latestRunAssessment = $derived(assessmentFromLatestRun(detail));
 
   function shortSha(sha: string | undefined): string {
     return sha !== undefined ? sha.slice(0, 12) : 'pending';
@@ -257,16 +264,44 @@
                     <th scope="col">Trigger</th>
                     <th scope="col">Status</th>
                     <th scope="col">Commit</th>
+                    <th scope="col">Time</th>
+                    <th scope="col">Telemetry</th>
                     <th scope="col">Details</th>
                   </tr>
                 </thead>
                 <tbody>
                   {#each detail.recent_runs as run (run.run_id)}
+                    {@const tel = run.inference_telemetry}
                     <tr>
                       <td><code>{run.started_at}</code></td>
                       <td><code>{run.trigger}</code></td>
                       <td><code>{run.status}</code></td>
                       <td><code>{shortSha(run.commit_sha)}</code></td>
+                      <td>
+                        <code>
+                          {formatDurationMs(run.duration_ms)}
+                          {#if tel?.inference_duration_ms !== undefined}
+                            ({formatDurationMs(tel.inference_duration_ms)} GPU)
+                          {/if}
+                        </code>
+                      </td>
+                      <td>
+                        {#if tel !== undefined}
+                          <code>
+                            {#if tel.avg_decode_tok_s_x100 !== undefined}
+                              {(tel.avg_decode_tok_s_x100 / 100).toFixed(1)} tok/s
+                            {/if}
+                            {#if tel.estimated_cost_micro_usd !== undefined}
+                              · {formatEstimatedCostUsd(tel.estimated_cost_micro_usd / 1_000_000)}
+                            {/if}
+                            {#if tel.routed_chunks.length > 0}
+                              · {tel.routed_chunks.join(', ')}
+                            {/if}
+                          </code>
+                        {:else}
+                          —
+                        {/if}
+                      </td>
                       <td>{run.message ?? '—'}</td>
                     </tr>
                   {/each}
@@ -346,6 +381,7 @@
             verification={loadedDoc.verification}
             contentLength={loadedDoc.contentLength}
             etag={loadedDoc.etag}
+            fallbackAssessment={latestRunAssessment}
           />
         {/if}
       </aside>

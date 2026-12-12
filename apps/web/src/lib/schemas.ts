@@ -343,6 +343,12 @@ const AssessmentInferenceTelemetrySchema = v.strictObject({
   avg_ttft_ms: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
   avg_decode_tok_s_x100: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
   peak_active_vram_mib: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  inference_duration_ms: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  context_prefix_tokens: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  peak_prompt_tokens: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  total_completion_tokens: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  estimated_cost_micro_usd: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  inference_platform: v.optional(v.pipe(NonEmptyStringSchema, v.maxLength(256))),
 });
 
 /** Audit record for one verification or assessment run. */

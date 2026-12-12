@@ -178,6 +178,8 @@ export class ProjectsConstruct extends Construct {
             NANUS_INFERENCE_LAMBDA_ARN: inferenceLambdaArn,
             NANUS_INFERENCE_STREAMING: config.inferenceStreaming ? 'true' : 'false',
             NANUS_TIMEOUT_SECONDS: String(NANUS_TIMEOUT_SECONDS_GPU),
+            INFERENCE_INSTANCE_TYPES: config.inferenceInstanceTypes.join(','),
+            INFERENCE_ACCELERATOR_GIB: String(config.inferenceAcceleratorGib),
             // Lets the assessor release failed messages early: they block the shared FIFO group.
             PROJECT_ASSESS_RELEASE_QUEUE_URL: this.assessQueue.queueUrl,
           }

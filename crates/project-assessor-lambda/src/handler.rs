@@ -26,10 +26,11 @@ use tracing::{error, info, warn};
 
 use crate::lambda_proxy::{LambdaInvoker, LambdaOpenAiProxy, ProxyConfig};
 use crate::validate::{
-    NANUS_TIMEOUT_SECONDS_MIN, NanusRuntimeConfig, TaxonomyNormalizer, build_nanus_args,
-    compute_blake3_content_hash, load_nanus_config, nanus_credential_env_var,
-    render_nanus_config_toml, validate_assess_message, validate_assessment_output,
-    validate_okf_project_markdown,
+    DocumentAssessmentMetadata, NANUS_TIMEOUT_SECONDS_MIN, NanusRuntimeConfig, TaxonomyNormalizer,
+    build_nanus_args, compute_blake3_content_hash, estimate_assessment_cost_micro_usd,
+    inject_assessment_frontmatter, load_nanus_config, nanus_credential_env_var,
+    render_nanus_config_toml, resolve_inference_platform_from, validate_assess_message,
+    validate_assessment_output, validate_okf_project_markdown,
 };
 
 const WORK_ROOT: &str = "/tmp/work";
@@ -549,6 +550,18 @@ async fn process_record(
 
             let nanus_res = run_nanus_agent(&prompt, &work_dir, None, &effective_cfg).await;
             inference_telemetry = proxy.shutdown().await;
+            if let Some(ref mut tel) = inference_telemetry {
+                let platform =
+                    resolve_inference_platform_from(|k| std::env::var(k).ok(), &nanus_cfg.model);
+                let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let inf_ms = tel.inference_duration_ms.unwrap_or(0);
+                tel.estimated_cost_micro_usd = Some(estimate_assessment_cost_micro_usd(
+                    elapsed_ms,
+                    inf_ms,
+                    platform.hourly_usd,
+                ));
+                tel.inference_platform = Some(platform.label);
+            }
             nanus_res?;
         } else {
             let api_key = load_secret(
@@ -577,7 +590,19 @@ async fn process_record(
             .map_err(|err| {
                 AssessorError::ValidationFailed(format!("failed reading project.md: {err}"))
             })?;
-        let markdown_bytes = validate_okf_project_markdown(&markdown_text)
+        let _ = validate_okf_project_markdown(&markdown_text)
+            .map_err(|e| AssessorError::ValidationFailed(e.to_string()))?;
+
+        let now = now_timestamp();
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let doc_meta = DocumentAssessmentMetadata {
+            completed_at: now.as_str().to_owned(),
+            overall_ms: duration_ms,
+            provider: nanus_cfg.provider.clone(),
+            model: nanus_cfg.model.clone(),
+            telemetry: inference_telemetry.clone(),
+        };
+        let markdown_bytes = inject_assessment_frontmatter(&markdown_text, &doc_meta)
             .map_err(|e| AssessorError::ValidationFailed(e.to_string()))?;
         let source_hash = compute_blake3_content_hash(&markdown_bytes)
             .map_err(|e| AssessorError::ValidationFailed(e.to_string()))?;
@@ -595,9 +620,6 @@ async fn process_record(
             .send()
             .await
             .map_err(|err| AssessorError::StorageError(format!("S3 PutObject failed: {err}")))?;
-
-        let now = now_timestamp();
-        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         apply_assessment_success(
             &mut record,

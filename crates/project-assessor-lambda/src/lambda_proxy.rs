@@ -589,6 +589,12 @@ struct CollectorState {
     ttft_samples: Vec<f64>,
     decode_samples: Vec<f64>,
     peak_vram_mib: Option<f64>,
+    inference_duration_ms: u64,
+    has_inference_duration: bool,
+    context_prefix_tokens: Option<u64>,
+    peak_prompt_tokens: Option<u64>,
+    total_completion_tokens: u64,
+    has_completion_tokens: bool,
     telemetry_turns: u32,
 }
 
@@ -705,6 +711,40 @@ impl InferenceTelemetryCollector {
         }
     }
 
+    /// Ingests an `OpenAI` `usage` object (`prefix_tokens`, `prompt_tokens`, `completion_tokens`).
+    pub fn record_usage_telemetry(&self, usage: &Map<String, Value>) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(prefix) = usage.get("prefix_tokens").and_then(Value::as_u64) {
+            let replace = guard.context_prefix_tokens.is_none_or(|prev| prefix > prev);
+            if replace {
+                guard.context_prefix_tokens = Some(prefix);
+            }
+        }
+        if let Some(prompt) = usage.get("prompt_tokens").and_then(Value::as_u64) {
+            let replace = guard.peak_prompt_tokens.is_none_or(|prev| prompt > prev);
+            if replace {
+                guard.peak_prompt_tokens = Some(prompt);
+            }
+        }
+        if let Some(comp) = usage.get("completion_tokens").and_then(Value::as_u64) {
+            guard.total_completion_tokens = guard.total_completion_tokens.saturating_add(comp);
+            guard.has_completion_tokens = true;
+        }
+    }
+
+    /// Adds active GPU inference wall-clock duration for one completed turn (excluding `429` wait).
+    pub fn record_turn_inference_ms(&self, duration_ms: u64) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.inference_duration_ms = guard.inference_duration_ms.saturating_add(duration_ms);
+        guard.has_inference_duration = true;
+    }
+
     /// Produces a validated integer-unit [`AssessmentInferenceTelemetry`] summary.
     #[must_use]
     pub fn to_summary(&self) -> Option<AssessmentInferenceTelemetry> {
@@ -733,6 +773,16 @@ impl InferenceTelemetryCollector {
             avg_ttft_ms,
             avg_decode_tok_s_x100,
             peak_active_vram_mib,
+            inference_duration_ms: guard
+                .has_inference_duration
+                .then_some(guard.inference_duration_ms),
+            context_prefix_tokens: guard.context_prefix_tokens,
+            peak_prompt_tokens: guard.peak_prompt_tokens,
+            total_completion_tokens: guard
+                .has_completion_tokens
+                .then_some(guard.total_completion_tokens),
+            estimated_cost_micro_usd: None,
+            inference_platform: None,
         };
         summary.validate().ok()?;
         Some(summary)
@@ -935,6 +985,7 @@ impl PassiveSseInspector {
             if let Some(ct) = usage.get("completion_tokens").and_then(Value::as_u64) {
                 self.completion_tokens = Some(ct);
             }
+            self.collector.record_usage_telemetry(usage);
         }
 
         if let Some(pool) = obj.get("pool").and_then(Value::as_object) {
@@ -1802,7 +1853,7 @@ async fn send_cancellable(
 }
 
 enum RetryOutcome<T> {
-    Ok(T),
+    Ok((T, Instant)),
     Cancelled,
     Failed { code: String },
 }
@@ -1830,6 +1881,7 @@ where
             return RetryOutcome::Cancelled;
         }
         attempt = attempt.saturating_add(1);
+        let attempt_started = Instant::now();
         let outcome = tokio::select! {
             biased;
             () = wait_cancelled(req_cancel, proxy_shutdown) => {
@@ -1839,7 +1891,7 @@ where
             res = op() => res,
         };
         match outcome {
-            Ok(val) => return RetryOutcome::Ok(val),
+            Ok(val) => return RetryOutcome::Ok((val, attempt_started)),
             Err(InvokeError::Throttled { code, message }) => {
                 let now = Instant::now();
                 if now >= deadline {
@@ -1890,7 +1942,7 @@ async fn run_proxy_worker(
     let mut ended_with_boundary = true;
 
     if state.cfg.streaming {
-        let mut stream_rx = match invoke_with_retry(
+        let (mut stream_rx, attempt_started) = match invoke_with_retry(
             turn,
             state.cfg.retry_max_duration,
             &mut req_cancel,
@@ -1904,7 +1956,7 @@ async fn run_proxy_worker(
         )
         .await
         {
-            RetryOutcome::Ok(rx) => rx,
+            RetryOutcome::Ok(ok) => ok,
             RetryOutcome::Cancelled => return,
             RetryOutcome::Failed { code } => {
                 let _ = send_cancellable(
@@ -1976,8 +2028,10 @@ async fn run_proxy_worker(
             }
         }
         inspector.flush();
+        let turn_ms = u64::try_from(attempt_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        state.collector.record_turn_inference_ms(turn_ms);
     } else {
-        let resp = match invoke_with_retry(
+        let (resp, attempt_started) = match invoke_with_retry(
             turn,
             state.cfg.retry_max_duration,
             &mut req_cancel,
@@ -1991,7 +2045,7 @@ async fn run_proxy_worker(
         )
         .await
         {
-            RetryOutcome::Ok(resp) => resp,
+            RetryOutcome::Ok(ok) => ok,
             RetryOutcome::Cancelled => return,
             RetryOutcome::Failed { code } => {
                 let _ = send_cancellable(
@@ -2023,9 +2077,15 @@ async fn run_proxy_worker(
         }
         match serde_json::from_slice::<Value>(&resp.payload) {
             Ok(parsed) if parsed.is_object() => {
+                if let Some(usage) = parsed.get("usage").and_then(Value::as_object) {
+                    state.collector.record_usage_telemetry(usage);
+                }
                 if let Some(pool) = parsed.get("pool").and_then(Value::as_object) {
                     state.collector.record_pool_telemetry(pool);
                 }
+                let turn_ms =
+                    u64::try_from(attempt_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                state.collector.record_turn_inference_ms(turn_ms);
                 for frame in synthesize_sse_from_completion(&parsed) {
                     if !send_cancellable(&tx, frame, &mut req_cancel, &mut proxy_shutdown).await {
                         break;
@@ -2345,12 +2405,12 @@ mod tests {
     async fn streaming_proxy_pins_turn1_chunks_and_collects_telemetry() {
         let turn1_sse = concat!(
             "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
-            "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":25,\"total_tokens\":145},\"pool\":{\"cartridge_mode\":\"pool\",\"chunks\":[\"core_curated\",\"web_01\"],\"ttft_ms\":210.5,\"decode_tok_s\":84.4,\"active_vram_mib\":463.8}}\n\n",
+            "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prefix_tokens\":457754,\"prompt_tokens\":120,\"completion_tokens\":25,\"total_tokens\":145},\"pool\":{\"cartridge_mode\":\"pool\",\"chunks\":[\"core_curated\",\"web_01\"],\"ttft_ms\":210.5,\"decode_tok_s\":84.4,\"active_vram_mib\":463.8}}\n\n",
             "data: [DONE]\n\n"
         );
         let turn2_sse = concat!(
             "data: {\"id\":\"c2\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\n",
-            "data: {\"id\":\"c2\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"pool\":{\"cartridge_mode\":\"pool\",\"chunks\":[\"core_curated\",\"web_01\"],\"ttft_ms\":190.5,\"decode_tok_s\":86.0,\"active_vram_mib\":490.2}}\n\n",
+            "data: {\"id\":\"c2\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prefix_tokens\":457754,\"prompt_tokens\":840,\"completion_tokens\":75,\"total_tokens\":915},\"pool\":{\"cartridge_mode\":\"pool\",\"chunks\":[\"core_curated\",\"web_01\"],\"ttft_ms\":190.5,\"decode_tok_s\":86.0,\"active_vram_mib\":490.2}}\n\n",
             "data: [DONE]\n\n"
         );
         let invoker = Arc::new(MockInvoker::streaming(
@@ -2392,6 +2452,10 @@ mod tests {
         assert_eq!(summary.avg_ttft_ms, Some(201));
         assert_eq!(summary.avg_decode_tok_s_x100, Some(8_520));
         assert_eq!(summary.peak_active_vram_mib, Some(490));
+        assert!(summary.inference_duration_ms.is_some());
+        assert_eq!(summary.context_prefix_tokens, Some(457_754));
+        assert_eq!(summary.peak_prompt_tokens, Some(840));
+        assert_eq!(summary.total_completion_tokens, Some(100));
 
         let captured = invoker.captured.lock().unwrap();
         assert_eq!(captured.len(), 2);

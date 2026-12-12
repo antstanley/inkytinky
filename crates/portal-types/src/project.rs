@@ -7,8 +7,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::{ErrorCode, TypeError};
 use crate::limits::{
-    GIT_COMMIT_SHA_HEX_LEN, INFERENCE_ROUTED_CHUNKS_MAX, PROJECT_SLUG_BYTES_MAX,
-    PROJECT_SLUG_BYTES_MIN,
+    GIT_COMMIT_SHA_HEX_LEN, INFERENCE_PLATFORM_BYTES_MAX, INFERENCE_ROUTED_CHUNKS_MAX,
+    PROJECT_SLUG_BYTES_MAX, PROJECT_SLUG_BYTES_MIN,
 };
 use crate::path::{AbsoluteUrl, ContentHash, CorpusPath};
 use crate::timestamp::Timestamp;
@@ -563,6 +563,25 @@ pub struct AssessmentInferenceTelemetry {
     /// Peak active KV + index VRAM footprint in MiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_active_vram_mib: Option<u32>,
+    /// Cumulative active GPU inference wall-clock time across turns in milliseconds
+    /// (excludes cold-wake `429` backoff and repository cloning).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_duration_ms: Option<u64>,
+    /// Mounted corpus cartridge prefix context length in tokens (`usage.prefix_tokens`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_prefix_tokens: Option<u64>,
+    /// Peak per-turn conversation suffix prompt length in tokens (`usage.prompt_tokens`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_prompt_tokens: Option<u64>,
+    /// Total completion tokens generated across all turns (`usage.completion_tokens`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_completion_tokens: Option<u64>,
+    /// Approximate end-to-end assessment cost in micro-USD (`1 USD = 1_000_000`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_micro_usd: Option<u64>,
+    /// Human-readable inference platform and AWS LMI instance descriptor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_platform: Option<String>,
 }
 
 impl AssessmentInferenceTelemetry {
@@ -590,6 +609,13 @@ impl AssessmentInferenceTelemetry {
         {
             return Err(TypeError::InvalidBounds {
                 reason: "inference_telemetry.routed_chunks must contain only non-empty strings",
+            });
+        }
+        if let Some(ref platform) = self.inference_platform
+            && (platform.trim().is_empty() || platform.len() > INFERENCE_PLATFORM_BYTES_MAX)
+        {
+            return Err(TypeError::InvalidBounds {
+                reason: "inference_telemetry.inference_platform must be non-empty and <= 256 bytes",
             });
         }
         assert!(self.total_turns >= 1);
@@ -855,6 +881,15 @@ mod tests {
                 avg_ttft_ms: Some(192),
                 avg_decode_tok_s_x100: Some(8_440),
                 peak_active_vram_mib: Some(455),
+                inference_duration_ms: Some(192_400),
+                context_prefix_tokens: Some(457_754),
+                peak_prompt_tokens: Some(24_927),
+                total_completion_tokens: Some(5_038),
+                estimated_cost_micro_usd: Some(145_500),
+                inference_platform: Some(
+                    "AWS Lambda Managed Instances · g6e.2xlarge (NVIDIA L40S 48 GiB, us-east-1)"
+                        .to_owned(),
+                ),
             }),
         };
 

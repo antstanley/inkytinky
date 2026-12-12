@@ -210,6 +210,9 @@ pub const PROJECT_ASSESS_MAX_CONCURRENCY_GPU: u32 = 1;
 /// Maximum routed cartridge chunk identifiers stored in `AssessmentInferenceTelemetry.routed_chunks`.
 pub const INFERENCE_ROUTED_CHUNKS_MAX: usize = 8;
 
+/// Maximum UTF-8 byte length for `AssessmentInferenceTelemetry.inference_platform`.
+pub const INFERENCE_PLATFORM_BYTES_MAX: usize = 256;
+
 /// Maximum tracked projects enqueued per daily watcher sweep.
 pub const PROJECT_WATCHER_SWEEP_MAX: usize = 500;
 
