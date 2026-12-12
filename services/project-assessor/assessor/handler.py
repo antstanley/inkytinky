@@ -140,20 +140,32 @@ def _build_nanus_prompt(
     output_md_path: Path,
     output_json_path: Path,
 ) -> str:
-    # Exclude opaque auto-expanded hash stubs (`notes/expanded/`) from the prompt listing so every
-    # agent turn stays compact and fast to prefill; `known_paths` still admits all corpus paths.
-    curated_corpus = [p for p in corpus_catalog if not p.startswith("notes/expanded/")]
-    sample_corpus = "\n".join(f"- {p}" for p in curated_corpus[:250])
+    # Exclude opaque auto-expanded / source-hash stubs (`notes/expanded/`, `*/source-*.md`) from
+    # the prompt listing so every turn stays compact (~1.5k tokens vs ~7k+); `known_paths` still
+    # admits all corpus paths during deterministic output validation.
+    curated_corpus = [
+        p
+        for p in corpus_catalog
+        if not p.startswith("notes/expanded/") and "/source-" not in p
+    ]
+    sample_corpus = "\n".join(f"- {p}" for p in curated_corpus[:150])
+    try:
+        compact_taxonomy = json.dumps(json.loads(taxonomy_json), separators=(",", ":"))
+    except Exception:
+        compact_taxonomy = taxonomy_json
     return (
         "You are assessing an open-source Inkling 2 Mini ecosystem repository.\n"
         f"Repository URL: {msg['canonical_repo_url']}\n"
         f"Verified commit SHA: {msg['commit_sha']}\n"
         f"Workspace repository directory (read-only source): repo/ ({repo_dir})\n\n"
+        "Constraints & Fast Workflow (finish in <= 8 tool calls):\n"
+        "- Shell execution is disabled in this sandbox; use ONLY file list, search, read, and write tools.\n"
+        "- Do not modify any files inside repo/.\n"
+        "- Step 1: List repo/ and read README.md plus build manifest (Cargo.toml/pyproject.toml/package.json).\n"
+        "- Step 2: Read only targeted sections (<= 150 lines each) of 2-4 key docs, benchmark/eval, or kernel/KV files. Do NOT exhaustively read every file.\n"
+        "- Step 3: Immediately write both output files below and finish.\n\n"
         "Tasks:\n"
-        "1. Inspect the key files under repo/ (README, docs/, build manifests, benchmark/eval "
-        "results, and targeted sections of core kernels/KV code; avoid dumping entire huge source "
-        "files verbatim). Do not modify files in repo/.\n"
-        "2. Write a thorough OKF v0.2 Markdown project report strictly following the canonical "
+        "1. Write a thorough OKF v0.2 Markdown project report strictly following the canonical "
         "template below to:\n"
         f"   project.md ({output_md_path})\n"
         "   - Populate EVERY required section (Overview & Architecture, Techniques, Methods & "
@@ -164,14 +176,14 @@ def _build_nanus_prompt(
         "repository' when a metric is absent.\n"
         "   - Include relative Markdown links (e.g. [Inkling IKV](../article/inkling-ikv.md)) and "
         "[^label] footnote citations to referenced Inkling corpus research notes and techniques.\n"
-        "3. Write a JSON AssessmentOutput file to:\n"
+        "2. Write a JSON AssessmentOutput file to:\n"
         f"   assessment.json ({output_json_path})\n"
         "   Fields: display_name, summary, architectures (cuda|metal|cpu|vulkan|webgpu|rocm|tpu|mlx|other), "
         "techniques, features, methods (normalized to the curated taxonomy IDs below), "
         "research_refs (exact corpus paths from the catalog below), primary_language, license, "
         "inkling_relevance (high|medium|low).\n\n"
         f"Canonical OKF v0.2 Project Page Template:\n```markdown\n{template_md}\n```\n\n"
-        f"Curated taxonomy JSON:\n{taxonomy_json}\n\n"
+        f"Curated taxonomy JSON:\n{compact_taxonomy}\n\n"
         f"Available Inkling corpus paths:\n{sample_corpus}\n"
     )
 
@@ -274,6 +286,16 @@ def _run_nanus_agent(
             capture_output=True,
             text=True,
         )
+    except subprocess.TimeoutExpired as exc:
+        raw_err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        raw_out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        logger.error(
+            "nanus timed out after %ss; stderr=%r; stdout=%r",
+            nanus_cfg.timeout_seconds,
+            raw_err.strip()[-4096:],
+            raw_out.strip()[-2048:],
+        )
+        raise
     except subprocess.CalledProcessError as exc:
         stderr_tail = (exc.stderr or "").strip()[-4096:]
         stdout_tail = (exc.stdout or "").strip()[-2048:]

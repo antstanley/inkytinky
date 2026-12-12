@@ -20,6 +20,7 @@ import time
 from typing import Any
 
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 
 INFERENCE_PROXY_MAX_BODY_BYTES = 5_767_168  # 5.5 MiB (< AWS Lambda 6 MiB invoke request limit)
 INFERENCE_PROXY_READ_TIMEOUT_SECONDS = 840
@@ -363,10 +364,17 @@ class InferenceTelemetryCollector:
 class _PassiveSseInspector:
     """Line-buffered SSE observer that extracts `pool` telemetry without altering forwarded bytes."""
 
-    def __init__(self, collector: InferenceTelemetryCollector) -> None:
+    def __init__(self, collector: InferenceTelemetryCollector, turn: int | None = None) -> None:
         self._collector = collector
+        self._turn = turn
         self._buf = bytearray()
         self._discard_until_nl = False
+        self._finish_reason: str | None = None
+        self._prompt_tokens: int | None = None
+        self._completion_tokens: int | None = None
+        self._ttft_ms: float | None = None
+        self._decode_tok_s: float | None = None
+        self._tool_names: list[str] = []
 
     def feed(self, chunk: bytes) -> None:
         if not chunk:
@@ -405,6 +413,17 @@ class _PassiveSseInspector:
             self._inspect_line(bytes(self._buf).rstrip(b"\r"))
         self._buf.clear()
         self._discard_until_nl = False
+        if self._turn is not None:
+            logger.info(
+                "GPU turn=%d finish=%s prompt_toks=%s comp_toks=%s ttft_ms=%s dec_tok_s=%s tools=%s",
+                self._turn,
+                self._finish_reason,
+                self._prompt_tokens,
+                self._completion_tokens,
+                None if self._ttft_ms is None else round(self._ttft_ms, 1),
+                None if self._decode_tok_s is None else round(self._decode_tok_s, 1),
+                self._tool_names[:8],
+            )
 
     def _inspect_line(self, raw_line: bytes) -> None:
         if not raw_line.startswith(b"data:"):
@@ -416,8 +435,40 @@ class _PassiveSseInspector:
             parsed = json.loads(payload.decode("utf-8"))
         except Exception:
             return
-        if isinstance(parsed, dict) and isinstance(parsed.get("pool"), dict):
-            self._collector.record_pool_telemetry(parsed["pool"])
+        if not isinstance(parsed, dict):
+            return
+        choices = parsed.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            ch0 = choices[0]
+            fr = ch0.get("finish_reason")
+            if isinstance(fr, str) and fr:
+                self._finish_reason = fr
+            delta = ch0.get("delta")
+            if isinstance(delta, dict):
+                tcs = delta.get("tool_calls")
+                if isinstance(tcs, list):
+                    for tc in tcs:
+                        fn = tc.get("function") if isinstance(tc, dict) else None
+                        name = fn.get("name") if isinstance(fn, dict) else None
+                        if isinstance(name, str) and name and len(self._tool_names) < 16:
+                            self._tool_names.append(name[:64])
+        usage = parsed.get("usage")
+        if isinstance(usage, dict):
+            pt = usage.get("prompt_tokens")
+            ct = usage.get("completion_tokens")
+            if isinstance(pt, int) and not isinstance(pt, bool):
+                self._prompt_tokens = pt
+            if isinstance(ct, int) and not isinstance(ct, bool):
+                self._completion_tokens = ct
+        pool = parsed.get("pool")
+        if isinstance(pool, dict):
+            ttft = pool.get("ttft_ms")
+            dec = pool.get("decode_tok_s")
+            if isinstance(ttft, (int, float)) and not isinstance(ttft, bool) and math.isfinite(float(ttft)):
+                self._ttft_ms = float(ttft)
+            if isinstance(dec, (int, float)) and not isinstance(dec, bool) and math.isfinite(float(dec)):
+                self._decode_tok_s = float(dec)
+            self._collector.record_pool_telemetry(pool)
 
 
 class _LambdaProxyServer(http.server.ThreadingHTTPServer):
@@ -686,7 +737,7 @@ class _LambdaProxyHandler(http.server.BaseHTTPRequestHandler):
 
         chunk_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=_CHUNK_QUEUE_MAXSIZE)
         req_cancel = threading.Event()
-        inspector = _PassiveSseInspector(self.server.collector)
+        inspector = _PassiveSseInspector(self.server.collector, turn=turn)
 
         def _enqueue(item: bytes | None) -> bool:
             while not (req_cancel.is_set() or self.server.cancel_event.is_set()):
