@@ -412,10 +412,6 @@
     min-width: 0;
   }
 
-  .center-pane {
-    border-top: 3px solid var(--accent-primary);
-  }
-
   .pane-heading,
   .center-eyebrow {
     margin: 0;
@@ -548,7 +544,7 @@
   }
 
   .status-warn {
-    border-left: 3px solid var(--status-warning);
+    color: var(--status-warning);
   }
 
   @media (max-width: 767px) {

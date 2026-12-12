@@ -380,20 +380,11 @@
   .project-hero {
     background-color: var(--surface-panel);
     border: 1px solid var(--border-subtle);
-    border-top: 3px solid var(--accent-primary);
     border-radius: var(--radius-sm);
     padding: 20px 22px;
     display: flex;
     flex-direction: column;
     gap: 12px;
-  }
-
-  .project-hero.tone-warning {
-    border-top-color: var(--status-warning);
-  }
-
-  .project-hero.tone-danger {
-    border-top-color: var(--status-danger);
   }
 
   .hero-top {
@@ -478,12 +469,10 @@
   }
 
   .progress-banner {
-    border-left: 3px solid var(--status-warning);
     color: var(--status-warning);
   }
 
   .failure-banner {
-    border-left: 3px solid var(--status-danger);
     color: var(--status-danger);
   }
 
@@ -648,12 +637,10 @@
   }
 
   .status-box.warning {
-    border-left: 3px solid var(--status-warning);
     color: var(--status-warning);
   }
 
   .status-box.error {
-    border-left: 3px solid var(--status-danger);
     color: var(--status-danger);
   }
 

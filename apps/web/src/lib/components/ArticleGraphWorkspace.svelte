@@ -542,11 +542,6 @@
     border-radius: var(--radius-sm);
   }
 
-  .state-error,
-  .withheld-card {
-    border-left: 3px solid var(--status-danger);
-  }
-
   .error-path,
   .hash-compare {
     font-family: var(--font-mono);

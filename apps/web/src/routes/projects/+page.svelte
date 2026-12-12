@@ -416,7 +416,6 @@
   }
 
   .status-box.error {
-    border-left: 3px solid var(--status-danger);
     color: var(--status-danger);
   }
 

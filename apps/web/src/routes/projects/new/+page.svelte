@@ -199,7 +199,6 @@
   .submit-card {
     background-color: var(--surface-panel);
     border: 1px solid var(--border-subtle);
-    border-top: 2px solid var(--accent-primary);
     border-radius: var(--radius-sm);
     padding: 24px;
     display: flex;
@@ -279,12 +278,10 @@
   }
 
   .preview-box.valid {
-    border-left: 3px solid var(--status-verified);
     color: var(--status-verified);
   }
 
   .preview-box.invalid {
-    border-left: 3px solid var(--status-warning);
     color: var(--status-warning);
   }
 
@@ -303,7 +300,6 @@
     padding: 12px 14px;
     background-color: var(--surface-banner);
     border: 1px solid var(--border-subtle);
-    border-left: 3px solid var(--status-danger);
     border-radius: var(--radius-sm);
     font-family: var(--font-mono);
     font-size: 0.82rem;

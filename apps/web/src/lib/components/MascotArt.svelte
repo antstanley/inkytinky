@@ -6,22 +6,119 @@
     alt: string;
     variant?: 'hero' | 'compact';
     caption?: string;
+    scrollDissipate?: boolean;
   }
 
-  let { art, alt, variant = 'hero', caption }: Props = $props();
+  let { art, alt, variant = 'hero', caption, scrollDissipate = false }: Props = $props();
+
+  let stageEl: HTMLDivElement | null = $state(null);
+
+  function hash01(seed: number): number {
+    const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+    return x - Math.floor(x);
+  }
+
+  interface RowMotion {
+    delay: string;
+    span: string;
+    dir: number;
+    drift: string;
+    lift: string;
+  }
+
+  let rowMotions = $derived.by((): RowMotion[] => {
+    const total = Math.max(1, art.data_rows.length - 1);
+    return art.data_rows.map((_, idx) => {
+      const h1 = hash01(idx + 1);
+      const h2 = hash01(idx * 3 + 17);
+      const h3 = hash01(idx * 7 + 41);
+      const delay = (idx / total) * 0.16 + h1 * 0.22;
+      const span = Math.min(0.68, Math.max(0.28, 1 - delay));
+      const dir = idx % 2 === 0 ? 1 : -1;
+      const drift = 95 + h2 * 185;
+      const lift = (h3 - 0.5) * 18;
+      return {
+        delay: delay.toFixed(4),
+        span: span.toFixed(4),
+        dir,
+        drift: drift.toFixed(1),
+        lift: lift.toFixed(1),
+      };
+    });
+  });
+
+  $effect(() => {
+    if (!scrollDissipate || stageEl === null) {
+      return;
+    }
+
+    const el = stageEl;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let rafId = 0;
+
+    const update = (): void => {
+      rafId = 0;
+      if (reducedMotion.matches) {
+        el.style.setProperty('--scroll-p', '0');
+        return;
+      }
+      const maxScroll = Math.max(312, el.offsetHeight * 0.8);
+      const p = Math.min(1, Math.max(0, window.scrollY / maxScroll));
+      el.style.setProperty('--scroll-p', p.toFixed(4));
+    };
+
+    const scheduleUpdate = (): void => {
+      if (rafId === 0) {
+        rafId = window.requestAnimationFrame(update);
+      }
+    };
+
+    update();
+    window.addEventListener('scroll', scheduleUpdate, { passive: true });
+    window.addEventListener('resize', scheduleUpdate, { passive: true });
+    reducedMotion.addEventListener('change', scheduleUpdate);
+
+    return () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+      }
+      window.removeEventListener('scroll', scheduleUpdate);
+      window.removeEventListener('resize', scheduleUpdate);
+      reducedMotion.removeEventListener('change', scheduleUpdate);
+      el.style.removeProperty('--scroll-p');
+    };
+  });
 </script>
 
-<div class="mascot-stage variant-{variant}">
+<div
+  bind:this={stageEl}
+  class="mascot-stage variant-{variant}"
+  class:scroll-dissipate={scrollDissipate}
+>
   <span class="corner tl" aria-hidden="true">┌</span>
   <span class="corner tr" aria-hidden="true">┐</span>
   <span class="corner bl" aria-hidden="true">└</span>
   <span class="corner br" aria-hidden="true">┘</span>
 
-  <pre
-    class="ascii-art"
-    role="img"
-    aria-label={alt}
-  >{#each art.data_rows as row, rowIdx (rowIdx)}{#each row as run, runIdx (runIdx)}{#if run[1] !== null}<span style="color: {run[1]}">{run[0]}</span>{:else}{run[0]}{/if}{/each}{#if rowIdx < art.data_rows.length - 1}{'\n'}{/if}{/each}</pre>
+  {#if scrollDissipate}
+    <pre
+      class="ascii-art"
+      role="img"
+      aria-label={alt}
+    >{#each art.data_rows as row, rowIdx (rowIdx)}{@const m = rowMotions[rowIdx] ?? { delay: '0', span: '1', dir: 1, drift: '120', lift: '0' }}<span
+          class="ascii-row"
+          style="--row-delay:{m.delay};--row-span:{m.span};--row-dir:{m.dir};--row-drift:{m.drift};--row-lift:{m.lift};"
+        >{#each row as run, runIdx (runIdx)}{#if run[1] !== null}<span style="color: {run[1]}"
+              >{run[0]}</span
+            >{:else}{run[0]}{/if}{/each}</span
+      >{/each}</pre>
+  {:else}
+    <pre
+      class="ascii-art"
+      role="img"
+      aria-label={alt}
+    >{#each art.data_rows as row, rowIdx (rowIdx)}{#each row as run, runIdx (runIdx)}{#if run[1] !== null}<span style="color: {run[1]}">{run[0]}</span>{:else}{run[0]}{/if}{/each}{#if rowIdx < art.data_rows.length - 1}{'\n'}{/if}{/each}</pre>
+  {/if}
 
   <div class="floor-fade" aria-hidden="true"></div>
 
@@ -59,8 +156,8 @@
     margin: 0;
     padding: 0;
     font-family: var(--font-mono);
-    font-size: 5.8px;
-    line-height: 6.2px;
+    font-size: 9.4px;
+    line-height: 10px;
     font-weight: 500;
     letter-spacing: 0;
     white-space: pre;
@@ -70,6 +167,55 @@
       'dlig' 0,
       'calt' 0;
     user-select: none;
+  }
+
+  .scroll-dissipate {
+    --scroll-p: 0;
+    mask-image: linear-gradient(
+      to right,
+      transparent 0%,
+      #000 2.5%,
+      #000 97.5%,
+      transparent 100%
+    );
+    -webkit-mask-image: linear-gradient(
+      to right,
+      transparent 0%,
+      #000 2.5%,
+      #000 97.5%,
+      transparent 100%
+    );
+  }
+
+  .scroll-dissipate .corner {
+    opacity: calc(1 - min(1, var(--scroll-p, 0) * 1.4));
+  }
+
+  .scroll-dissipate .ascii-row {
+    display: block;
+    --rp: clamp(0, calc((var(--scroll-p, 0) - var(--row-delay)) / var(--row-span)), 1);
+    --e: calc(var(--rp) * var(--rp));
+    transform: translate3d(
+        calc(var(--e) * var(--row-dir) * var(--row-drift) * 1px),
+        calc(var(--e) * var(--row-lift) * 1px),
+        0
+      )
+      scaleX(calc(1 + var(--e) * 0.16))
+      scaleY(calc(1 - var(--e) * 0.42));
+    opacity: calc(1 - var(--rp));
+    will-change: transform, opacity;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .scroll-dissipate .ascii-row {
+      transform: none;
+      opacity: 1;
+      will-change: auto;
+    }
+
+    .scroll-dissipate .corner {
+      opacity: 1;
+    }
   }
 
   .variant-compact .ascii-art {
@@ -91,23 +237,23 @@
   }
 
   .corner.tl {
-    top: 12px;
-    left: 14px;
+    top: 6px;
+    left: 6px;
   }
 
   .corner.tr {
-    top: 12px;
-    right: 14px;
+    top: 6px;
+    right: 6px;
   }
 
   .corner.bl {
-    bottom: 12px;
-    left: 14px;
+    bottom: 6px;
+    left: 6px;
   }
 
   .corner.br {
-    bottom: 12px;
-    right: 14px;
+    bottom: 6px;
+    right: 6px;
   }
 
   .variant-compact .corner.tl,
@@ -164,14 +310,21 @@
     margin-right: 4px;
   }
 
+  @media (max-width: 1199px) {
+    .variant-hero .ascii-art {
+      font-size: 7.6px;
+      line-height: 8.1px;
+    }
+  }
+
   @media (max-width: 959px) {
     .variant-hero {
-      padding: 20px 12px;
+      padding: 8px 6px;
     }
 
     .variant-hero .ascii-art {
-      font-size: clamp(3.6px, 1.25vw, 5.8px);
-      line-height: clamp(3.9px, 1.34vw, 6.2px);
+      font-size: clamp(4.4px, 1.42vw, 9.4px);
+      line-height: clamp(4.7px, 1.51vw, 10px);
     }
   }
 

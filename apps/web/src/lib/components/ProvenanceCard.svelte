@@ -148,24 +148,20 @@
     padding: 10px 12px;
     background-color: var(--surface-banner);
     border: 1px solid var(--border-subtle);
-    border-left-width: 3px;
     border-radius: var(--radius-sm);
     font-family: var(--font-mono);
     font-size: 0.78rem;
   }
 
   .integrity-banner.status-verified {
-    border-left-color: var(--status-verified);
     color: var(--status-verified);
   }
 
   .integrity-banner.status-warning {
-    border-left-color: var(--status-warning);
     color: var(--status-warning);
   }
 
   .integrity-banner.status-danger {
-    border-left-color: var(--status-danger);
     color: var(--status-danger);
   }
 

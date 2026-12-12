@@ -315,7 +315,6 @@
     grid-template-columns: minmax(0, 1fr) 300px;
     background-color: var(--surface-banner);
     border: 1px solid var(--border-subtle);
-    border-top: 2px solid var(--accent-primary);
     border-radius: var(--radius-sm);
     overflow: hidden;
   }
@@ -382,7 +381,6 @@
     padding: 10px 14px;
     background-color: var(--surface-panel);
     border: 1px solid var(--border-subtle);
-    border-left: 3px solid var(--accent-primary);
     border-radius: var(--radius-sm);
     font-family: var(--font-mono);
     font-size: 0.8125rem;

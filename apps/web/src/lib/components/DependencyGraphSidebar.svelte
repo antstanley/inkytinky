@@ -756,7 +756,6 @@
     overflow-y: auto;
     background-color: var(--surface-banner);
     border: 1px solid var(--border-subtle);
-    border-top: 2px solid var(--accent-primary);
     border-radius: var(--radius-sm);
     padding: 14px;
     display: flex;
