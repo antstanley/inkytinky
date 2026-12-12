@@ -403,7 +403,7 @@ class AssessorValidationTests(unittest.TestCase):
         self.assertEqual(cfg.inference_lambda_arn, gpu_arn)
         self.assertTrue(cfg.inference_streaming)
         self.assertIsNone(cfg.base_url)
-        self.assertEqual(cfg.context_budget, 16_384)
+        self.assertEqual(cfg.context_budget, 40_960)
         self.assertEqual(cfg.max_tokens, 8_192)
         self.assertEqual(cfg.timeout_seconds, 780)
 
@@ -640,7 +640,7 @@ class AssessorValidationTests(unittest.TestCase):
             self.assertEqual(result["status"], "ready")
             self.assertEqual(len(s3_puts), 1)
             self.assertEqual(len(captured_configs), 1)
-            self.assertEqual(captured_configs[0]["providers"]["inkling-2-mini"]["context_budget"], 16_384)
+            self.assertEqual(captured_configs[0]["providers"]["inkling-2-mini"]["context_budget"], 40_960)
             self.assertEqual(captured_configs[0]["providers"]["inkling-2-mini"]["max_tokens"], 8_192)
 
             run_puts = [c for c in put_calls if c["Item"]["pk"]["S"].startswith("ASSESSMENT#")]
