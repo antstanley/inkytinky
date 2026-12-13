@@ -29,11 +29,16 @@ if [[ -d "$BUILD_DIR/fonts" ]]; then
   aws s3 sync "$BUILD_DIR/fonts/" "s3://$WEB_BUCKET/fonts/" \
     --cache-control "public, max-age=31536000, immutable"
 fi
+if [[ -d "$BUILD_DIR/og" ]]; then
+  aws s3 sync "$BUILD_DIR/og/" "s3://$WEB_BUCKET/og/" \
+    --cache-control "public, max-age=86400"
+fi
 
 echo "[2/4] Uploading SPA shell and service worker with Cache-Control: no-cache ..."
 aws s3 sync "$BUILD_DIR/" "s3://$WEB_BUCKET/" \
   --exclude "_app/immutable/*" \
   --exclude "fonts/*" \
+  --exclude "og/*" \
   --cache-control "no-cache"
 
 echo "[3/4] Pruning retired web assets ..."
@@ -43,9 +48,9 @@ aws s3 sync "$BUILD_DIR/" "s3://$WEB_BUCKET/" \
   --exclude "index.html" \
   --exclude "service-worker.js"
 
-echo "[4/4] Invalidating CloudFront SPA entrypoints (/index.html, /service-worker.js) ..."
+echo "[4/4] Invalidating CloudFront SPA entrypoints (/index.html, /service-worker.js, /og/*) ..."
 aws cloudfront create-invalidation \
   --distribution-id "$DIST_ID" \
-  --paths "/index.html" "/service-worker.js" >/dev/null
+  --paths "/index.html" "/service-worker.js" "/og/*" >/dev/null
 
 echo "Static web deployment complete."

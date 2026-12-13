@@ -13,7 +13,8 @@
     "check": "vp check",
     "typecheck": "svelte-check --tsconfig ./tsconfig.json",
     "knip": "knip --strict",
-    "test": "vp test --run"
+    "test": "vp test --run",
+    "og:generate": "node scripts/generate-og-images.mjs"
   },
   "dependencies": {
     "@noble/hashes": "2.4.0",

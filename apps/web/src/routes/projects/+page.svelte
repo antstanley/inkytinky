@@ -3,6 +3,8 @@
   import { page } from '$app/state';
   import * as v from 'valibot';
   import { listProjects } from '#lib/api/client.ts';
+  import AsyncMascotArt from '#lib/components/AsyncMascotArt.svelte';
+  import OpenGraphHead from '#lib/components/OpenGraphHead.svelte';
   import ProjectCard from '#lib/components/ProjectCard.svelte';
   import { ARCHITECTURE_LABELS, FORGE_LABELS } from '#lib/projects/url.ts';
   import {
@@ -113,21 +115,26 @@
   }
 </script>
 
-<svelte:head>
-  <title>Projects — inkytinky</title>
-</svelte:head>
+<OpenGraphHead preset="projects" />
 
 <div class="projects-page">
   <header class="page-header">
-    <div>
-      <p class="eyebrow" aria-hidden="true">├─ INKLING 2 MINI ECOSYSTEM DIRECTORY</p>
-      <h1 class="page-title">Projects</h1>
-      <p class="page-subtitle">
-        Inference engines, kernel optimizations, KV-cache runtimes, and tools built for Inkling 2
-        Mini — automatically assessed with <code>nanus</code> into OKF v0.2 corpus notes.
-      </p>
+    <div class="header-copy">
+      <div>
+        <p class="eyebrow" aria-hidden="true">├─ INKLING 2 MINI ECOSYSTEM DIRECTORY</p>
+        <h1 class="page-title">Projects</h1>
+        <p class="page-subtitle">
+          Inference engines, kernel optimizations, KV-cache runtimes, and tools built for Inkling 2
+          Mini — automatically assessed with <code>nanus</code> into OKF v0.2 corpus notes.
+        </p>
+      </div>
+      <div class="header-actions">
+        <a class="add-btn" href="/projects/new">+ Add project</a>
+      </div>
     </div>
-    <a class="add-btn" href="/projects/new">+ Add project</a>
+    <div class="header-art">
+      <AsyncMascotArt mascotId="lagos" variant="compact" caption="LAGOS · ECOSYSTEM DIRECTORY" />
+    </div>
   </header>
 
   <section class="filter-panel" aria-label="Filter projects">
@@ -234,11 +241,37 @@
   }
 
   .page-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 18px 24px;
+    align-items: center;
+  }
+
+  .header-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+  }
+
+  .header-actions {
     display: flex;
     flex-wrap: wrap;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 14px 20px;
+    gap: 10px;
+  }
+
+  .header-art {
+    justify-self: end;
+  }
+
+  @media (max-width: 820px) {
+    .page-header {
+      grid-template-columns: 1fr;
+    }
+
+    .header-art {
+      justify-self: center;
+    }
   }
 
   .eyebrow {

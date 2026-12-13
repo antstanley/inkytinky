@@ -3,6 +3,8 @@
   import { page } from '$app/state';
   import type { SearchItem } from 'okf-search-wasm';
   import * as v from 'valibot';
+  import AsyncMascotArt from '#lib/components/AsyncMascotArt.svelte';
+  import OpenGraphHead from '#lib/components/OpenGraphHead.svelte';
   import { RELATIONS_PAGE_SIZE } from '#lib/limits.ts';
   import { CorpusPathSchema } from '#lib/schemas.ts';
   import { searchClient } from '#lib/search/client.svelte.ts';
@@ -154,15 +156,20 @@
   );
 </script>
 
-<svelte:head>
-  <title>Relations: {selectedItem?.title ?? corpusPath} · inkytinky</title>
-</svelte:head>
+<OpenGraphHead
+  preset="relations"
+  title={`Relations: ${selectedItem?.title ?? corpusPath} · inkytinky`}
+  description={selectedItem?.description ?? undefined}
+/>
 
 <div class="relations-page">
   <header class="relations-toolbar">
-    <div class="toolbar-title">
-      <h1>Authored citation relations</h1>
-      <p class="toolbar-path">{corpusPath}</p>
+    <div class="toolbar-brand">
+      <AsyncMascotArt seed={corpusPath || 'relations'} variant="avatar" hideCaption />
+      <div class="toolbar-title">
+        <h1>Authored citation relations</h1>
+        <p class="toolbar-path">{corpusPath}</p>
+      </div>
     </div>
 
     <div class="filter-bar">
@@ -351,6 +358,13 @@
     justify-content: space-between;
     align-items: flex-end;
     gap: 14px 20px;
+  }
+
+  .toolbar-brand {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
   }
 
   .toolbar-title h1 {

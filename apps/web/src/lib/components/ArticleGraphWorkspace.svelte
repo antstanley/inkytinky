@@ -1,7 +1,9 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
+  import AsyncMascotArt from '#lib/components/AsyncMascotArt.svelte';
   import DependencyGraphSidebar from '#lib/components/DependencyGraphSidebar.svelte';
+  import OpenGraphHead from '#lib/components/OpenGraphHead.svelte';
   import ProvenanceCard from '#lib/components/ProvenanceCard.svelte';
   import RelationRail from '#lib/components/RelationRail.svelte';
   import {
@@ -220,13 +222,22 @@
     navHistory.length > 0 ? (navHistory[navHistory.length - 1] ?? null) : null,
   );
   let shortHash = $derived(loaded !== null ? loaded.verification.computed_hash.slice(0, 19) : '');
+  let mascotSeed = $derived.by(() => {
+    const p = loaded?.path ?? corpusPath;
+    if (p.startsWith('notes/projects/') && p.endsWith('.md')) {
+      return p.slice('notes/projects/'.length, -'.md'.length);
+    }
+    return p;
+  });
 </script>
 
-<svelte:head>
-  <title>
-    {routePrefix === '/graph' ? `Graph: ${displayTitle} · inkytinky` : `${displayTitle} · inkytinky`}
-  </title>
-</svelte:head>
+<OpenGraphHead
+  preset={routePrefix === '/graph' ? 'graph' : 'doc'}
+  title={routePrefix === '/graph'
+    ? `Graph: ${displayTitle} · inkytinky`
+    : `${displayTitle} · inkytinky`}
+  description={loaded?.frontmatter?.description ?? loaded?.lookupItem?.description ?? undefined}
+/>
 
 <div class="split-workspace">
   <div class="sidebar-col">
@@ -271,33 +282,41 @@
     {:else if loaded !== null}
       <article class="reading-article">
         <header class="doc-header">
-          <div class="doc-eyebrow-row">
-            <p class="doc-path">{loaded.path}</p>
-            <span
-              class="verify-chip"
-              class:is-verified={loaded.verification.status === 'verified'}
-              class:is-warn={loaded.verification.status === 'archival_unindexed'}
-              class:is-danger={loaded.verification.status === 'mismatch'}
-            >
-              {#if loaded.verification.status === 'verified'}
-                ✓ Verified · {shortHash}…
-              {:else if loaded.verification.status === 'archival_unindexed'}
-                ▲ Archival
-              {:else}
-                ✕ Digest mismatch
+          <div class="doc-header-main">
+            <div class="doc-header-copy">
+              <div class="doc-eyebrow-row">
+                <p class="doc-path">{loaded.path}</p>
+                <span
+                  class="verify-chip"
+                  class:is-verified={loaded.verification.status === 'verified'}
+                  class:is-warn={loaded.verification.status === 'archival_unindexed'}
+                  class:is-danger={loaded.verification.status === 'mismatch'}
+                >
+                  {#if loaded.verification.status === 'verified'}
+                    ✓ Verified · {shortHash}…
+                  {:else if loaded.verification.status === 'archival_unindexed'}
+                    ▲ Archival
+                  {:else}
+                    ✕ Digest mismatch
+                  {/if}
+                </span>
+              </div>
+
+              {#if loaded.frontmatter?.title}
+                <h1 class="doc-title">{loaded.frontmatter.title}</h1>
+              {:else if !loaded.headings.some((h) => h.level === 1)}
+                <h1 class="doc-title">{loaded.lookupItem?.title ?? loaded.path}</h1>
               {/if}
-            </span>
+
+              {#if loaded.frontmatter?.description}
+                <p class="doc-desc">{loaded.frontmatter.description}</p>
+              {/if}
+            </div>
+
+            <div class="doc-header-avatar">
+              <AsyncMascotArt seed={mascotSeed} variant="avatar" hideCaption />
+            </div>
           </div>
-
-          {#if loaded.frontmatter?.title}
-            <h1 class="doc-title">{loaded.frontmatter.title}</h1>
-          {:else if !loaded.headings.some((h) => h.level === 1)}
-            <h1 class="doc-title">{loaded.lookupItem?.title ?? loaded.path}</h1>
-          {/if}
-
-          {#if loaded.frontmatter?.description}
-            <p class="doc-desc">{loaded.frontmatter.description}</p>
-          {/if}
 
           <div class="doc-tools-strip">
             <details class="meta-disclosure">
@@ -392,6 +411,25 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+  }
+
+  .doc-header-main {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .doc-header-copy {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .doc-header-avatar {
+    flex-shrink: 0;
   }
 
   .doc-eyebrow-row {

@@ -4,6 +4,7 @@
   import { getHealth } from '#lib/api/client.ts';
   import { MASCOT_CALIBRATION_ALT, MASCOT_CALIBRATION_L2A } from '#lib/banner/calibration.ts';
   import MascotArt from '#lib/components/MascotArt.svelte';
+  import OpenGraphHead from '#lib/components/OpenGraphHead.svelte';
   import { documentLoader } from '#lib/markdown/loader.ts';
   import { searchClient } from '#lib/search/client.svelte.ts';
   import type { HealthResponse } from '#lib/schemas.ts';
@@ -90,9 +91,7 @@
   }
 </script>
 
-<svelte:head>
-  <title>Index Status & Diagnostics · inkytinky</title>
-</svelte:head>
+<OpenGraphHead preset="status" />
 
 <div class="status-page">
   <header class="status-header">

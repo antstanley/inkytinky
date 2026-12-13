@@ -409,15 +409,97 @@ describe('spa-rewrite.js CloudFront Function', () => {
     expect(runRewrite('/projects/llama.cpp')).toBe('/index.html');
   });
 
-  it('passes static assets, fonts, and SvelteKit chunks through unchanged for honest 404s', () => {
+  it('passes static assets, fonts, OG PNGs, and SvelteKit chunks through unchanged for honest 404s', () => {
     expect(runRewrite('/_app/immutable/entry/app.js')).toBe('/_app/immutable/entry/app.js');
     expect(runRewrite('/_app/immutable/assets/okf_search_wasm_bg.wasm')).toBe(
       '/_app/immutable/assets/okf_search_wasm_bg.wasm',
     );
     expect(runRewrite('/fonts/NordwandMono-Medium.woff2')).toBe('/fonts/NordwandMono-Medium.woff2');
+    expect(runRewrite('/og/home.png')).toBe('/og/home.png');
+    expect(runRewrite('/og/search.png')).toBe('/og/search.png');
     expect(runRewrite('/sw.js')).toBe('/sw.js');
     expect(runRewrite('/favicon.ico')).toBe('/favicon.ico');
     expect(runRewrite('/does-not-exist.js')).toBe('/does-not-exist.js');
+  });
+
+  it('stays under CloudFront Functions 10 KiB limit and serves per-page Open Graph HTML to link crawlers', () => {
+    expect(Buffer.byteLength(source, 'utf8')).toBeLessThan(10_240);
+
+    const fn = context['__handler'] as (ev: {
+      request: {
+        uri: string;
+        headers?: Record<string, { value: string }>;
+        querystring?: Record<string, { value: string }>;
+      };
+    }) => {
+      statusCode?: number;
+      headers?: Record<string, { value: string }>;
+      body?: string;
+      uri?: string;
+    };
+
+    const projectRes = fn({
+      request: {
+        uri: '/projects/github-eriskii-erisinky',
+        headers: {
+          host: { value: 'staging.inkytinky.dev' },
+          'user-agent': { value: 'Twitterbot/1.0' },
+        },
+      },
+    });
+    expect(projectRes.statusCode).toBe(200);
+    expect(projectRes.headers?.['content-type']?.value).toBe('text/html; charset=utf-8');
+    expect(projectRes.body).toContain(
+      'property="og:image" content="https://staging.inkytinky.dev/og/project-detail.png"',
+    );
+    expect(projectRes.body).toContain(
+      'property="og:title" content="eriskii/erisinky — Projects — inkytinky"',
+    );
+    expect(projectRes.body).toContain(
+      'property="og:url" content="https://staging.inkytinky.dev/projects/github-eriskii-erisinky"',
+    );
+    expect(projectRes.body).toContain('name="twitter:card" content="summary_large_image"');
+
+    const docRes = fn({
+      request: {
+        uri: '/doc/notes/article/inkling-ikv.md',
+        headers: {
+          host: { value: 'inkytinky.dev' },
+          'user-agent': { value: 'Slackbot-LinkExpanding 1.0' },
+        },
+      },
+    });
+    expect(docRes.statusCode).toBe(200);
+    expect(docRes.body).toContain('property="og:image" content="https://inkytinky.dev/og/doc.png"');
+    expect(docRes.body).toContain('property="og:title" content="Inkling Ikv · inkytinky"');
+
+    const queryPreview = fn({
+      request: {
+        uri: '/status',
+        headers: {
+          host: { value: 'evil.example/bad' },
+          'user-agent': { value: 'Mozilla/5.0' },
+        },
+        querystring: { og: { value: '1' } },
+      },
+    });
+    expect(queryPreview.statusCode).toBe(200);
+    expect(queryPreview.body).toContain(
+      'property="og:image" content="https://inkytinky.dev/og/status.png"',
+    );
+
+    const xssSlug = fn({
+      request: {
+        uri: '/projects/%22%3E%3Cscript%3Ealert(1)%3C/script%3E',
+        headers: {
+          host: { value: 'inkytinky.dev' },
+          'user-agent': { value: 'Discordbot/2.0' },
+        },
+      },
+    });
+    expect(xssSlug.statusCode).toBe(200);
+    expect(xssSlug.body).not.toContain('<script>');
+    expect(xssSlug.body).toContain('&lt;script&gt;');
   });
 });
 

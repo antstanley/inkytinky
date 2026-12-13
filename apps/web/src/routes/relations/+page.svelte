@@ -1,6 +1,8 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
+  import AsyncMascotArt from '#lib/components/AsyncMascotArt.svelte';
+  import OpenGraphHead from '#lib/components/OpenGraphHead.svelte';
   import { SEED_DOCUMENTS, encodeCorpusRoutePath } from '#lib/search/helpers.ts';
 
   const DEFAULT_SEED = SEED_DOCUMENTS[0].path;
@@ -10,11 +12,12 @@
   });
 </script>
 
-<svelte:head>
-  <title>Relations · inkytinky</title>
-</svelte:head>
+<OpenGraphHead preset="relations" />
 
 <section class="redirect-card" role="status" aria-live="polite">
+  <div class="redirect-art">
+    <AsyncMascotArt mascotId="cdmx" variant="compact" caption="CDMX · CITATION LEDGER" />
+  </div>
   <h1>3-Pane Relation Explorer</h1>
   <p>Opening default seed document ({DEFAULT_SEED})…</p>
   <ul>
