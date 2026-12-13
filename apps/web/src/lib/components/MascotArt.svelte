@@ -4,8 +4,8 @@
   interface Props {
     art: BannerArtAsset;
     alt: string;
-    variant?: 'hero' | 'compact';
-    caption?: string;
+    variant?: 'hero' | 'compact' | 'avatar';
+    caption?: string | undefined;
     scrollDissipate?: boolean;
     twinkleCartridges?: boolean;
   }
@@ -380,6 +380,32 @@
   .variant-compact .ascii-art {
     font-size: 3.7px;
     line-height: 3.95px;
+  }
+
+  .variant-avatar {
+    width: 96px;
+    height: 92px;
+    padding: 4px;
+    gap: 0;
+    border: 1px solid var(--border-subtle);
+    border-top-color: var(--mascot-accent, var(--border-subtle));
+    border-radius: var(--radius-sm);
+    background-color: var(--surface-canvas);
+  }
+
+  .variant-avatar .ascii-art {
+    font-size: 3.7px;
+    line-height: 3.95px;
+    transform: scale(0.35);
+    transform-origin: center center;
+  }
+
+  .variant-avatar .corner {
+    display: none;
+  }
+
+  .variant-avatar .floor-fade {
+    height: 12px;
   }
 
   .corner {

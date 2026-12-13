@@ -1,6 +1,8 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { submitProject } from '#lib/api/client.ts';
+  import AsyncMascotArt from '#lib/components/AsyncMascotArt.svelte';
+  import OpenGraphHead from '#lib/components/OpenGraphHead.svelte';
   import { FORGE_LABELS, parseClientRepoUrl } from '#lib/projects/url.ts';
 
   const EXAMPLE_URLS: readonly { readonly label: string; readonly url: string }[] = [
@@ -59,9 +61,7 @@
   }
 </script>
 
-<svelte:head>
-  <title>Add Project — inkytinky</title>
-</svelte:head>
+<OpenGraphHead preset="projects-new" />
 
 <div class="submit-wrap">
   <nav class="breadcrumb" aria-label="Breadcrumb">
@@ -69,20 +69,28 @@
   </nav>
 
   <section class="submit-card" aria-labelledby="add-project-heading">
-    <p class="eyebrow" aria-hidden="true">├─ SUBMIT REPOSITORY</p>
-    <h1 id="add-project-heading" class="page-title">Add an Inkling 2 Mini Project</h1>
-    <p class="lead">
-      Submit a public <strong>GitHub</strong>, <strong>GitLab</strong>, <strong>Bitbucket</strong>,
-      or <strong>Tangled</strong> repository URL. Our two-stage pipeline verifies reachability and
-      hygiene first, then runs <code>nanus</code> in an isolated Lambda microVM to publish an OKF
-      v0.2 project page into the corpus.
-    </p>
+    <div class="submit-header">
+      <div class="submit-copy">
+        <p class="eyebrow" aria-hidden="true">├─ SUBMIT REPOSITORY</p>
+        <h1 id="add-project-heading" class="page-title">Add an Inkling 2 Mini Project</h1>
+        <p class="lead">
+          Submit a public <strong>GitHub</strong>, <strong>GitLab</strong>,
+          <strong>Bitbucket</strong>, or <strong>Tangled</strong> repository URL. Our two-stage
+          pipeline verifies reachability and hygiene first, then runs <code>nanus</code> in an
+          isolated Lambda microVM to publish an OKF v0.2 project page into the corpus.
+        </p>
 
-    <div class="forge-pills" aria-label="Supported Git forges">
-      <span class="forge-pill">github.com</span>
-      <span class="forge-pill">gitlab.com</span>
-      <span class="forge-pill">bitbucket.org</span>
-      <span class="forge-pill">tangled.org / tangled.sh</span>
+        <div class="forge-pills" aria-label="Supported Git forges">
+          <span class="forge-pill">github.com</span>
+          <span class="forge-pill">gitlab.com</span>
+          <span class="forge-pill">bitbucket.org</span>
+          <span class="forge-pill">tangled.org / tangled.sh</span>
+        </div>
+      </div>
+
+      <div class="submit-art">
+        <AsyncMascotArt mascotId="rio" variant="compact" caption="RIO · ASSESSMENT PIPELINE" />
+      </div>
     </div>
 
     <form class="submit-form" onsubmit={handleSubmit}>
@@ -204,6 +212,34 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
+  }
+
+  .submit-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 16px 20px;
+    align-items: center;
+  }
+
+  .submit-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .submit-art {
+    justify-self: end;
+  }
+
+  @media (max-width: 760px) {
+    .submit-header {
+      grid-template-columns: 1fr;
+    }
+
+    .submit-art {
+      justify-self: center;
+    }
   }
 
   .eyebrow {

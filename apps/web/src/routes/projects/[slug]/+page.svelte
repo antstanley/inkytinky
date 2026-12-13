@@ -2,6 +2,8 @@
   import { page } from '$app/state';
   import { getProject } from '#lib/api/client.ts';
   import ArchitectureBadge from '#lib/components/ArchitectureBadge.svelte';
+  import AsyncMascotArt from '#lib/components/AsyncMascotArt.svelte';
+  import OpenGraphHead from '#lib/components/OpenGraphHead.svelte';
   import ProvenanceCard from '#lib/components/ProvenanceCard.svelte';
   import { PROJECT_POLL_INTERVAL_MS } from '#lib/limits.ts';
   import { type LoadedDocument, documentLoader } from '#lib/markdown/loader.ts';
@@ -131,9 +133,11 @@
   }
 </script>
 
-<svelte:head>
-  <title>{detail ? `${detail.project.display_name} — Projects — inkytinky` : 'Project — inkytinky'}</title>
-</svelte:head>
+<OpenGraphHead
+  preset="project-detail"
+  title={detail ? `${detail.project.display_name} — Projects — inkytinky` : undefined}
+  description={detail?.project.summary}
+/>
 
 <div class="project-detail-page">
   <nav class="breadcrumb" aria-label="Breadcrumb">
@@ -154,51 +158,57 @@
     {@const statusMeta = PROJECT_STATUS_META[project.status]}
 
     <header class="project-hero tone-{statusMeta.tone}">
-      <div class="hero-top">
-        <span class="forge-pill">{FORGE_LABELS[project.forge]}</span>
-        <span class="status-pill tone-{statusMeta.tone}" role="status" aria-live="polite">
-          <span aria-hidden="true">{statusMeta.glyph}</span>
-          {statusMeta.label}
-        </span>
-        {#if project.primary_language !== undefined}
-          <span class="meta-pill">{project.primary_language}</span>
+      <div class="hero-copy">
+        <div class="hero-top">
+          <span class="forge-pill">{FORGE_LABELS[project.forge]}</span>
+          <span class="status-pill tone-{statusMeta.tone}" role="status" aria-live="polite">
+            <span aria-hidden="true">{statusMeta.glyph}</span>
+            {statusMeta.label}
+          </span>
+          {#if project.primary_language !== undefined}
+            <span class="meta-pill">{project.primary_language}</span>
+          {/if}
+          {#if project.license !== undefined}
+            <span class="meta-pill">{project.license}</span>
+          {/if}
+        </div>
+
+        <h1 class="project-title">{project.display_name}</h1>
+
+        {#if project.architectures.length > 0}
+          <div class="arch-list" aria-label="Supported architectures">
+            {#each project.architectures as arch (arch)}
+              <ArchitectureBadge architecture={arch} />
+            {/each}
+          </div>
         {/if}
-        {#if project.license !== undefined}
-          <span class="meta-pill">{project.license}</span>
+
+        {#if project.summary !== undefined}
+          <p class="project-summary">{project.summary}</p>
         {/if}
+
+        <div class="hero-links">
+          <a
+            class="primary-link"
+            href={project.canonical_repo_url}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Open repository on {FORGE_LABELS[project.forge]} ↗
+          </a>
+          {#if project.corpus_path !== undefined}
+            <a class="secondary-link" href="/doc/{encodeCorpusRoutePath(project.corpus_path)}">
+              Open in corpus reader →
+            </a>
+            <a class="secondary-link" href="/graph/{encodeCorpusRoutePath(project.corpus_path)}">
+              Inspect graph
+            </a>
+          {/if}
+        </div>
       </div>
 
-      <h1 class="project-title">{project.display_name}</h1>
-
-      {#if project.architectures.length > 0}
-        <div class="arch-list" aria-label="Supported architectures">
-          {#each project.architectures as arch (arch)}
-            <ArchitectureBadge architecture={arch} />
-          {/each}
-        </div>
-      {/if}
-
-      {#if project.summary !== undefined}
-        <p class="project-summary">{project.summary}</p>
-      {/if}
-
-      <div class="hero-links">
-        <a
-          class="primary-link"
-          href={project.canonical_repo_url}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          Open repository on {FORGE_LABELS[project.forge]} ↗
-        </a>
-        {#if project.corpus_path !== undefined}
-          <a class="secondary-link" href="/doc/{encodeCorpusRoutePath(project.corpus_path)}">
-            Open in corpus reader →
-          </a>
-          <a class="secondary-link" href="/graph/{encodeCorpusRoutePath(project.corpus_path)}">
-            Inspect graph
-          </a>
-        {/if}
+      <div class="hero-art">
+        <AsyncMascotArt seed={project.slug} variant="compact" />
       </div>
     </header>
 
@@ -408,9 +418,31 @@
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
     padding: 20px 22px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 18px 24px;
+    align-items: center;
+  }
+
+  .hero-copy {
     display: flex;
     flex-direction: column;
     gap: 12px;
+    min-width: 0;
+  }
+
+  .hero-art {
+    justify-self: end;
+  }
+
+  @media (max-width: 860px) {
+    .project-hero {
+      grid-template-columns: 1fr;
+    }
+
+    .hero-art {
+      justify-self: center;
+    }
   }
 
   .hero-top {

@@ -1,5 +1,6 @@
 <script lang="ts">
   import ArchitectureBadge from '#lib/components/ArchitectureBadge.svelte';
+  import AsyncMascotArt from '#lib/components/AsyncMascotArt.svelte';
   import { FORGE_LABELS, PROJECT_STATUS_META, formatDimensionKey } from '#lib/projects/url.ts';
   import type { ProjectSummary } from '#lib/schemas.ts';
   import { encodeCorpusRoutePath } from '#lib/search/helpers.ts';
@@ -17,28 +18,36 @@
 </script>
 
 <article class="project-card tone-{statusMeta.tone}">
-  <div class="card-top">
-    <span class="forge-tag">{FORGE_LABELS[project.forge]}</span>
-    <span class="status-badge tone-{statusMeta.tone}">
-      <span aria-hidden="true">{statusMeta.glyph}</span>
-      {statusMeta.label}
-    </span>
-    {#if project.primary_language !== undefined}
-      <span class="lang-meta">{project.primary_language}</span>
-    {/if}
-  </div>
+  <div class="card-head">
+    <div class="card-head-main">
+      <div class="card-top">
+        <span class="forge-tag">{FORGE_LABELS[project.forge]}</span>
+        <span class="status-badge tone-{statusMeta.tone}">
+          <span aria-hidden="true">{statusMeta.glyph}</span>
+          {statusMeta.label}
+        </span>
+        {#if project.primary_language !== undefined}
+          <span class="lang-meta">{project.primary_language}</span>
+        {/if}
+      </div>
 
-  <h3 class="card-title">
-    <a href="/projects/{encodeURIComponent(project.slug)}">{project.display_name}</a>
-  </h3>
+      <h3 class="card-title">
+        <a href="/projects/{encodeURIComponent(project.slug)}">{project.display_name}</a>
+      </h3>
 
-  {#if project.architectures.length > 0}
-    <div class="arch-row" aria-label="Target architectures">
-      {#each project.architectures as arch (arch)}
-        <ArchitectureBadge architecture={arch} />
-      {/each}
+      {#if project.architectures.length > 0}
+        <div class="arch-row" aria-label="Target architectures">
+          {#each project.architectures as arch (arch)}
+            <ArchitectureBadge architecture={arch} />
+          {/each}
+        </div>
+      {/if}
     </div>
-  {/if}
+
+    <div class="card-avatar">
+      <AsyncMascotArt seed={project.slug} variant="avatar" hideCaption />
+    </div>
+  </div>
 
   <p class="card-summary">
     {project.summary ?? 'Queued for automated code analysis and OKF v0.2 project page generation.'}
@@ -70,6 +79,25 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+  }
+
+  .card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .card-head-main {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .card-avatar {
+    flex-shrink: 0;
   }
 
   .card-top {

@@ -11,6 +11,7 @@
   import { MASCOT_VISOR_ALT, MASCOT_VISOR_L2A } from '#lib/banner/visor.ts';
   import FacetPanel, { type SearchFilterState } from '#lib/components/FacetPanel.svelte';
   import MascotArt from '#lib/components/MascotArt.svelte';
+  import OpenGraphHead from '#lib/components/OpenGraphHead.svelte';
   import ResultCard from '#lib/components/ResultCard.svelte';
   import SearchBar from '#lib/components/SearchBar.svelte';
   import { SEARCH_DEBOUNCE_MS, SEARCH_PAGE_RESULTS_DEFAULT } from '#lib/limits.ts';
@@ -294,9 +295,10 @@
   }
 </script>
 
-<svelte:head>
-  <title>{query.trim() ? `${query.trim()} — Search · inkytinky` : 'Search · inkytinky'}</title>
-</svelte:head>
+<OpenGraphHead
+  preset="search"
+  title={query.trim() ? `${query.trim()} — Search · inkytinky` : 'Search · inkytinky'}
+/>
 
 <div class="search-page">
   <div class="search-header">

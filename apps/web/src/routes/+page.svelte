@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import InklingBanner from '#lib/components/InklingBanner.svelte';
+  import OpenGraphHead from '#lib/components/OpenGraphHead.svelte';
   import ProjectMatrixDashboard from '#lib/components/ProjectMatrixDashboard.svelte';
   import SearchBar from '#lib/components/SearchBar.svelte';
   import {
@@ -18,9 +19,7 @@
   }
 </script>
 
-<svelte:head>
-  <title>inkytinky — OKF v0.2 Research Portal</title>
-</svelte:head>
+<OpenGraphHead preset="home" />
 
 <div class="home-stack">
   <InklingBanner>
