@@ -29,6 +29,7 @@
     onReloadIndex,
   }: Props = $props();
 
+  let uniqueTags = $derived(frontmatter !== null ? Array.from(new Set(frontmatter.tags)) : []);
   let assessment = $derived(frontmatter?.assessment ?? fallbackAssessment);
   let contextSummary = $derived(
     assessment !== undefined ? formatContextSummary(assessment) : null,
@@ -263,9 +264,9 @@
     </div>
   {/if}
 
-  {#if frontmatter && frontmatter.tags.length > 0}
+  {#if uniqueTags.length > 0}
     <div class="tags-wrap" aria-label="Document tags">
-      {#each frontmatter.tags as tag (tag)}
+      {#each uniqueTags as tag (tag)}
         <a class="tag-link" href="/search?tag={encodeURIComponent(tag)}">#{tag}</a>
       {/each}
     </div>

@@ -31,6 +31,7 @@
     return list;
   });
 
+  let previewTags = $derived(Array.from(new Set(item.tags)).slice(0, 4));
   let primarySnippet = $derived(item.excerpts[0]?.text ?? item.description ?? null);
 </script>
 
@@ -70,7 +71,7 @@
       {#if lifecycleLabel}
         <span class="meta-badge">{lifecycleLabel}</span>
       {/if}
-      {#each item.tags.slice(0, 4) as tag (tag)}
+      {#each previewTags as tag (tag)}
         <span class="tag-badge">#{tag}</span>
       {/each}
     </div>
