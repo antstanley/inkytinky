@@ -1,5 +1,11 @@
 # web
 
+## 0.4.0
+
+### Minor Changes
+
+- Add AWS Lambda Managed GPU inference with Inkling 2 Mini and corpus `.ikv` cartridges (split VPC/IAM network stack + EC2/LMI GPU stack, egress-only IPv6 logging, single-group FIFO serialization), migrate Stage-2 project assessment from Python to the Rust `project-assessor-lambda` crate with streaming loopback proxy and 128K GPU context budget, capture and display full assessment telemetry (`tok/s`, mounted cartridge/prompt/completion context, active inference vs. overall duration, estimated cost, UTC completion timestamp, AWS LMI platform details, and routed cartridges) in OKF v0.2 frontmatter and DynamoDB alongside every project document, refine the portal UI (scroll-dissipating twinkling hero, collapsible search filters, graph parent navigation), and fix duplicate taxonomy tag keys in `ProjectCard`.
+
 ## 0.3.0
 
 ### Minor Changes
