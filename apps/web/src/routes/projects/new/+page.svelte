@@ -89,7 +89,7 @@
       </div>
 
       <div class="submit-art">
-        <AsyncMascotArt mascotId="rio" variant="compact" caption="RIO · ASSESSMENT PIPELINE" />
+        <AsyncMascotArt mascotId="rio" variant="compact" />
       </div>
     </div>
 

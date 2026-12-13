@@ -16,7 +16,7 @@
 
 <section class="redirect-card" role="status" aria-live="polite">
   <div class="redirect-art">
-    <AsyncMascotArt mascotId="cdmx" variant="compact" caption="CDMX · CITATION LEDGER" />
+    <AsyncMascotArt mascotId="cdmx" variant="compact" />
   </div>
   <h1>3-Pane Relation Explorer</h1>
   <p>Opening default seed document ({DEFAULT_SEED})…</p>

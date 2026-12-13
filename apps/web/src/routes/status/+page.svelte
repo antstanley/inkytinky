@@ -122,7 +122,6 @@
         art={MASCOT_CALIBRATION_L2A}
         alt={MASCOT_CALIBRATION_ALT}
         variant="compact"
-        caption="SELF-CALIBRATION · DIAGNOSTICS"
       />
     </div>
   </header>

@@ -14,11 +14,9 @@
     /** Deterministic seed (e.g. project slug or corpus path) used to assign a mascot. */
     seed?: string | undefined;
     variant?: 'compact' | 'avatar';
-    caption?: string | undefined;
-    hideCaption?: boolean;
   }
 
-  let { mascotId, seed, variant = 'compact', caption, hideCaption = false }: Props = $props();
+  let { mascotId, seed, variant = 'compact' }: Props = $props();
 
   let targetMeta = $derived(
     mascotId !== undefined
@@ -44,27 +42,18 @@
       active = false;
     };
   });
-
-  let effectiveCaption = $derived(hideCaption ? undefined : (caption ?? targetMeta.badge));
 </script>
 
 {#if loaded !== null && loaded.id === targetMeta.id}
   <div class="async-mascot variant-{variant}" style="--mascot-accent: {loaded.accentHex}">
-    <MascotArt
-      art={loaded.art}
-      alt={loaded.alt}
-      {variant}
-      caption={effectiveCaption}
-    />
+    <MascotArt art={loaded.art} alt={loaded.alt} {variant} />
   </div>
 {:else}
   <div
     class="async-mascot placeholder variant-{variant}"
     style="--mascot-accent: {targetMeta.accentHex}"
     aria-hidden="true"
-  >
-    <span class="placeholder-code">{targetMeta.city}</span>
-  </div>
+  ></div>
 {/if}
 
 <style>
@@ -77,7 +66,7 @@
 
   .async-mascot.placeholder.variant-compact {
     width: 268px;
-    height: 274px;
+    height: 256px;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
     background-color: var(--surface-banner);
@@ -89,13 +78,5 @@
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
     background-color: var(--surface-banner);
-  }
-
-  .placeholder-code {
-    font-family: var(--font-mono);
-    font-size: 0.65rem;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--ink-muted);
   }
 </style>

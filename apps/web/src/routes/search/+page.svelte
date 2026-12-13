@@ -411,7 +411,6 @@
           art={MASCOT_VISOR_L2A}
           alt={MASCOT_VISOR_ALT}
           variant="compact"
-          caption="OPTIC INSPECT · SEARCH"
         />
         <p class="mascot-meta">
           Local <code>okf-search-wasm</code> fusion across metadata &amp; body shards.

@@ -165,7 +165,7 @@
 <div class="relations-page">
   <header class="relations-toolbar">
     <div class="toolbar-brand">
-      <AsyncMascotArt seed={corpusPath || 'relations'} variant="avatar" hideCaption />
+      <AsyncMascotArt seed={corpusPath || 'relations'} variant="avatar" />
       <div class="toolbar-title">
         <h1>Authored citation relations</h1>
         <p class="toolbar-path">{corpusPath}</p>

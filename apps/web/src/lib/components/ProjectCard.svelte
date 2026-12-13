@@ -45,7 +45,7 @@
     </div>
 
     <div class="card-avatar">
-      <AsyncMascotArt seed={project.slug} variant="avatar" hideCaption />
+      <AsyncMascotArt seed={project.slug} variant="avatar" />
     </div>
   </div>
 
