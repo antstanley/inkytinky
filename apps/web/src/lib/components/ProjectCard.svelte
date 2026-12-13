@@ -11,7 +11,9 @@
   let { project }: Props = $props();
 
   let statusMeta = $derived(PROJECT_STATUS_META[project.status]);
-  let previewTags = $derived([...project.techniques, ...project.methods].slice(0, 5));
+  let previewTags = $derived(
+    Array.from(new Set([...project.techniques, ...project.methods])).slice(0, 5),
+  );
 </script>
 
 <article class="project-card tone-{statusMeta.tone}">

@@ -8,6 +8,7 @@ import { MASCOT_VISOR_ALT, MASCOT_VISOR_L2A } from '#lib/banner/visor.ts';
 import DependencyGraphSidebar from '#lib/components/DependencyGraphSidebar.svelte';
 import InklingBanner from '#lib/components/InklingBanner.svelte';
 import MascotArt from '#lib/components/MascotArt.svelte';
+import ProjectCard from '#lib/components/ProjectCard.svelte';
 import ProvenanceCard from '#lib/components/ProvenanceCard.svelte';
 import type { DependencyGraph, GraphDirection } from '#lib/graph/dependents.ts';
 import { renderMarkdownDocument } from '#lib/markdown/render.ts';
@@ -414,5 +415,47 @@ describe('Interactive Dependents Graph sidebar visualization, interactions & WCA
       axeResults.violations,
       `axe-core WCAG 2.2 AA violations: ${JSON.stringify(axeResults.violations, null, 2)}`,
     ).toEqual([]);
+  });
+
+  it('mounts ProjectCard without each_key_duplicate when techniques and methods share taxonomy keys', () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+
+    const instance = mount(ProjectCard, {
+      target: host,
+      props: {
+        project: {
+          slug: 'github-chrispatil-inkling-2-mini-metal-kernel-tuning',
+          display_name: 'Inkling 2 Mini Metal Kernel Tuning',
+          summary: 'Automated Metal kernel tuning suite.',
+          forge: 'github',
+          canonical_repo_url: 'https://github.com/chrispatil/inkling-2-mini-metal-kernel-tuning',
+          corpus_path: 'notes/projects/github-chrispatil-inkling-2-mini-metal-kernel-tuning.md',
+          status: 'ready',
+          architectures: ['metal'],
+          techniques: [
+            'correctness-gated-tuning',
+            'fused-metal-kernels',
+            'hybrid-swa-nope',
+            'weight-quantization',
+          ],
+          features: ['multi-lane-parallelism', 'unified-memory-local'],
+          methods: ['correctness-gated-tuning', 'looped-moe-routing'],
+          research_refs: ['notes/web/inkling-model-card.md'],
+          primary_language: 'Metal Shading Language',
+          last_assessed_commit: 'a46d3521cba96d344989284008209f5f932eebe2',
+          last_assessed_at: '2026-12-12T22:30:43Z',
+          updated_at: '2026-12-13T03:12:54Z',
+        },
+      },
+    });
+    mountedCleanups.push(() => {
+      void unmount(instance);
+    });
+
+    const pills = [...host.querySelectorAll('.tech-pill')].map((el) => el.textContent?.trim());
+    expect(pills).toHaveLength(5);
+    expect(new Set(pills).size).toBe(5);
+    expect(pills).toContain('Looped Moe Routing');
   });
 });
