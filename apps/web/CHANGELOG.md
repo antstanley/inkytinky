@@ -1,5 +1,11 @@
 # web
 
+## 0.5.0
+
+### Minor Changes
+
+- Add 10 globally diverse cyberpunk L2a Sharp Dense ASCII mascots (Tokyo, Lagos, Delhi, Rio, London, Shanghai, Sydney, Mexico City, Nairobi, Istanbul) lazily code-split and deterministically assigned across projects, project detail heroes, submission/relations views, and document/graph headers while keeping the Home hero unchanged; add per-page Open Graph and Twitter `summary_large_image` support across every route with 9 unique `1200×630` mascot preview cards and crawler-aware CloudFront edge metadata responses.
+
 ## 0.4.0
 
 ### Minor Changes
