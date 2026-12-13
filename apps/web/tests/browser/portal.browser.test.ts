@@ -225,7 +225,6 @@ describe('Approved L2a Sharp Dense ASCII hero banner visual, font, responsive & 
         art: MASCOT_VISOR_L2A,
         alt: MASCOT_VISOR_ALT,
         variant: 'compact',
-        caption: 'OPTIC INSPECT · SEARCH',
       },
     });
     mountedCleanups.push(() => {
@@ -241,7 +240,6 @@ describe('Approved L2a Sharp Dense ASCII hero banner visual, font, responsive & 
         art: MASCOT_CALIBRATION_L2A,
         alt: MASCOT_CALIBRATION_ALT,
         variant: 'compact',
-        caption: 'SELF-CALIBRATION · DIAGNOSTICS',
       },
     });
     mountedCleanups.push(() => {

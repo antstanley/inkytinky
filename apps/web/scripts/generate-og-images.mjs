@@ -482,20 +482,6 @@ function buildCardHtml(card) {
     color: #9eb3cc;
     text-shadow: 0 0 18px rgba(9, 13, 20, 0.85);
   }
-
-  .mascot-tag {
-    position: absolute;
-    bottom: 24px;
-    right: 32px;
-    font-family: 'Nordwand Mono', monospace;
-    font-size: 10.5px;
-    letter-spacing: 0.1em;
-    color: #7e95b3;
-    background: rgba(9, 13, 20, 0.78);
-    border: 1px solid #223149;
-    border-radius: 2px;
-    padding: 3px 8px;
-  }
 </style>
 </head>
 <body>
@@ -545,7 +531,6 @@ function buildCardHtml(card) {
       <div class="art-inner-bracket ab-bl"></div>
       <div class="art-inner-bracket ab-br"></div>
       <pre class="ascii-art">${asciiHtml}</pre>
-      <div class="mascot-tag">${escapeHtml(mascot.badge)}</div>
     </div>
   </div>
 </body>

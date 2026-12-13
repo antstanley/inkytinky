@@ -133,7 +133,7 @@
       </div>
     </div>
     <div class="header-art">
-      <AsyncMascotArt mascotId="lagos" variant="compact" caption="LAGOS · ECOSYSTEM DIRECTORY" />
+      <AsyncMascotArt mascotId="lagos" variant="compact" />
     </div>
   </header>
 

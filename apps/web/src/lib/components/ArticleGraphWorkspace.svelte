@@ -314,7 +314,7 @@
             </div>
 
             <div class="doc-header-avatar">
-              <AsyncMascotArt seed={mascotSeed} variant="avatar" hideCaption />
+              <AsyncMascotArt seed={mascotSeed} variant="avatar" />
             </div>
           </div>
 
