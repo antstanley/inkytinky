@@ -44,6 +44,10 @@ retry_curl() {
   return 1
 }
 
+HOME_HTML_FILE="$(mktemp)"
+STATUS_BODY_FILE="$(mktemp)"
+trap 'rm -f "$HOME_HTML_FILE" "$STATUS_BODY_FILE"' EXIT
+
 echo "[1/7] Checking SSR routes GET $BASE_URL/ and GET $BASE_URL/projects ..."
 HOME_STATUS="$(wait_for_status "$BASE_URL/" "200" 12 || true)"
 PROJECTS_STATUS="$(wait_for_status "$BASE_URL/projects" "200" 6 || true)"
@@ -51,12 +55,12 @@ if [[ "$HOME_STATUS" != "200" || "$PROJECTS_STATUS" != "200" ]]; then
   echo "error: expected 200 for / ($HOME_STATUS) and /projects ($PROJECTS_STATUS)" >&2
   exit 1
 fi
-HOME_HTML="$(retry_curl "$BASE_URL/")"
-if ! printf '%s' "$HOME_HTML" | grep -q 'property="og:title"'; then
+retry_curl "$BASE_URL/" > "$HOME_HTML_FILE"
+if ! grep -q 'property="og:title"' "$HOME_HTML_FILE"; then
   echo "error: SSR response for / is missing Open Graph metadata" >&2
   exit 1
 fi
-if ! printf '%s' "$HOME_HTML" | grep -Fq "property=\"og:url\" content=\"${BASE_URL}/\""; then
+if ! grep -Fq "property=\"og:url\" content=\"${BASE_URL}/\"" "$HOME_HTML_FILE"; then
   echo "error: SSR response for / has unexpected og:url (expected ${BASE_URL}/)" >&2
   exit 1
 fi
@@ -85,8 +89,6 @@ print("  OK:", data["service"], data["version"])
 PY
 
 echo "[4/7] Checking GET $BASE_URL/api/v1/index/status ..."
-STATUS_BODY_FILE="$(mktemp)"
-trap 'rm -f "$STATUS_BODY_FILE"' EXIT
 STATUS_CODE="000"
 for attempt in 1 2 3 4 5 6; do
   STATUS_CODE="$(curl -sS -o "$STATUS_BODY_FILE" -w '%{http_code}' "$BASE_URL/api/v1/index/status" 2>/dev/null || echo "000")"
