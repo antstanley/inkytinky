@@ -1,12 +1,22 @@
 import { describe, expect, it } from 'vite-plus/test';
 import type { ProjectDetailResponse } from '#lib/schemas.ts';
 import {
+  buildNoteOgImagePath,
+  buildProjectOgImagePath,
+  computeOgVersionToken,
   extractMarkdownOgExcerpt,
   formatProjectOgDescription,
+  resolveNoteMascotSeed,
   resolveOpenGraphForPath,
 } from '#lib/seo/og.ts';
 import { serverGetProject, serverLoadDocument } from '#lib/server/backend.ts';
 import { renderServerMarkdownDocument } from '#lib/server/markdown.ts';
+import {
+  buildDynamicOgSvg,
+  buildNoteOgCardInput,
+  buildProjectOgCardInput,
+  renderDynamicOgPng,
+} from '#lib/server/og-image.ts';
 
 function sampleProject(
   overrides: Partial<ProjectDetailResponse['project']> = {},
@@ -217,5 +227,62 @@ Claim with footnote.[^f1]
       expect(res.error.code).toBe('upstream_error');
       expect(res.error.message).toContain('body read failed');
     }
+  });
+});
+
+describe('dynamic 1200x630 Open Graph PNG renderer', () => {
+  it('builds cache-busted project & note OG image paths and matches project/note mascot seeds', () => {
+    const version = computeOgVersionToken(['ready', '2026-12-14T10:00:00Z', 'erisinky']);
+    expect(version).toMatch(/^[0-9a-f]{8}$/);
+    expect(buildProjectOgImagePath('github-eriskii-erisinky', version)).toBe(
+      `/og/projects/github-eriskii-erisinky.png?v=${version}`,
+    );
+    expect(buildNoteOgImagePath('notes/article/inkling-ikv.md', 'abcdef1234')).toBe(
+      '/og/doc/notes/article/inkling-ikv.md.png?v=abcdef1234',
+    );
+    expect(resolveNoteMascotSeed('notes/projects/github-eriskii-erisinky.md')).toBe(
+      'github-eriskii-erisinky',
+    );
+    expect(resolveNoteMascotSeed('notes/article/inkling-ikv.md')).toBe(
+      'notes/article/inkling-ikv.md',
+    );
+  });
+
+  it('XML-escapes untrusted title/description text and strips control characters in SVG', () => {
+    const svg = buildDynamicOgSvg({
+      mascotId: 'tokyo',
+      kicker: 'PROJECT ASSESSMENT',
+      routeChip: 'GitHub · test',
+      title: 'evil <script> & "quote"\u0000',
+      description: 'Safe & <img src=x onerror=alert(1)> description',
+      footerItems: ['Rust', 'MIT'],
+    });
+    expect(svg).not.toContain('<script>');
+    expect(svg).not.toContain('<img ');
+    expect(svg).not.toContain('\u0000');
+    expect(svg).toContain('&lt;script&gt;');
+    expect(svg).toContain('&amp;');
+  });
+
+  it('renders valid 1200x630 PNG buffers for both project and note cards', async () => {
+    const projectCard = buildProjectOgCardInput(sampleProject());
+    const projPng = Buffer.from(await renderDynamicOgPng(projectCard));
+    expect(projPng.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect(projPng.readUInt32BE(16)).toBe(1200);
+    expect(projPng.readUInt32BE(20)).toBe(630);
+    expect(projPng.length).toBeGreaterThan(100_000);
+
+    const noteCard = buildNoteOgCardInput({
+      path: 'notes/article/inkling-ikv.md',
+      title: 'Pre-processed KV cartridges & sparse paging',
+      description: "Eris's report on reusing file-level KV caches in Inkling 2 Mini.",
+      frontmatterType: 'article',
+      tags: ['kv-cache'],
+    });
+    const notePng = Buffer.from(await renderDynamicOgPng(noteCard));
+    expect(notePng.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect(notePng.readUInt32BE(16)).toBe(1200);
+    expect(notePng.readUInt32BE(20)).toBe(630);
+    expect(notePng.length).toBeGreaterThan(100_000);
   });
 });

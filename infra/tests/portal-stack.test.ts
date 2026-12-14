@@ -129,6 +129,14 @@ describe('PortalStack CDK topology and security boundaries', () => {
             ViewerProtocolPolicy: 'redirect-to-https',
           }),
           Match.objectLike({
+            PathPattern: '/og/projects/*',
+            ViewerProtocolPolicy: 'redirect-to-https',
+          }),
+          Match.objectLike({
+            PathPattern: '/og/doc/*',
+            ViewerProtocolPolicy: 'redirect-to-https',
+          }),
+          Match.objectLike({
             PathPattern: '/og/*',
             ViewerProtocolPolicy: 'redirect-to-https',
           }),
@@ -184,6 +192,24 @@ describe('PortalStack CDK topology and security boundaries', () => {
           },
           EnableAcceptEncodingGzip: true,
           EnableAcceptEncodingBrotli: true,
+        }),
+      },
+    });
+
+    // Dynamic OG PNG cache policy honors origin Cache-Control up to 24h, keys only on ?v=, and skips re-compression.
+    template.hasResourceProperties('AWS::CloudFront::CachePolicy', {
+      CachePolicyConfig: {
+        Name: 'inkling-ssr-og-image-dev',
+        MinTTL: 0,
+        DefaultTTL: 0,
+        MaxTTL: 86_400,
+        ParametersInCacheKeyAndForwardedToOrigin: Match.objectLike({
+          QueryStringsConfig: {
+            QueryStringBehavior: 'whitelist',
+            QueryStrings: ['v'],
+          },
+          EnableAcceptEncodingGzip: false,
+          EnableAcceptEncodingBrotli: false,
         }),
       },
     });

@@ -12,6 +12,7 @@ export const load: PageServerLoad = async ({ params, setHeaders }) => {
     return {
       docTitle: res.value.frontmatter?.title ?? undefined,
       docDescription: res.value.ogExcerpt,
+      docHash: res.value.verification.computed_hash.replace(/^blake3:/, '').slice(0, 10),
     };
   }
 
@@ -25,5 +26,6 @@ export const load: PageServerLoad = async ({ params, setHeaders }) => {
   return {
     docTitle: undefined as string | undefined,
     docDescription: undefined as string | undefined,
+    docHash: undefined as string | undefined,
   };
 };

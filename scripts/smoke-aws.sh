@@ -128,14 +128,15 @@ else
 fi
 
 if [[ "$CORPUS_READY" == "true" ]]; then
-  echo "[5/7] Checking GET $BASE_URL/index/manifest.osnm and SSR /doc/$SAMPLE_PATH ..."
+  echo "[5/7] Checking GET $BASE_URL/index/manifest.osnm, SSR /doc/$SAMPLE_PATH, and dynamic OG PNG ..."
   MANIFEST_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/index/manifest.osnm" || echo "000")"
   DOC_STATUS="$(wait_for_status "$BASE_URL/doc/$SAMPLE_PATH" "200" 6 || true)"
-  if [[ "$MANIFEST_STATUS" != "200" || "$DOC_STATUS" != "200" ]]; then
-    echo "error: expected 200 for /index/manifest.osnm ($MANIFEST_STATUS) and /doc/$SAMPLE_PATH ($DOC_STATUS)" >&2
+  DOC_OG_STATUS="$(wait_for_status "$BASE_URL/og/doc/$SAMPLE_PATH.png" "200" 6 || true)"
+  if [[ "$MANIFEST_STATUS" != "200" || "$DOC_STATUS" != "200" || "$DOC_OG_STATUS" != "200" ]]; then
+    echo "error: expected 200 for /index/manifest.osnm ($MANIFEST_STATUS), /doc/$SAMPLE_PATH ($DOC_STATUS), and /og/doc/$SAMPLE_PATH.png ($DOC_OG_STATUS)" >&2
     exit 1
   fi
-  echo "  OK: HTTP 200 on manifest and SSR /doc/$SAMPLE_PATH"
+  echo "  OK: HTTP 200 on manifest, SSR /doc/$SAMPLE_PATH, and dynamic /og/doc/$SAMPLE_PATH.png"
 else
   echo "[5/7] Skipping /index/manifest.osnm and /doc/$SAMPLE_PATH check (corpus not yet synced)."
 fi

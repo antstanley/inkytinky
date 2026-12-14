@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = resolve(SCRIPT_DIR, '..');
 const BUILD_DIR = join(WEB_DIR, 'build');
+const OG_ASSETS_SRC_DIR = join(WEB_DIR, 'src', 'lib', 'server', 'og-assets');
 const OUT_DIR = join(WEB_DIR, 'dist-lambda');
 const ZIP_PATH = join(WEB_DIR, 'dist-lambda.zip');
 const META_PATH = join(WEB_DIR, 'dist-lambda.json');
@@ -40,7 +41,10 @@ if (!existsSync(join(BUILD_DIR, 'handler.js'))) {
 
 const LAMBDA_SERVER_INDEX_JS = `import http from 'node:http';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 import { handler } from './build/handler.js';
+
+process.env.OG_ASSETS_DIR ??= fileURLToPath(new URL('./og-assets', import.meta.url));
 
 function parseListenTarget() {
   const rawEndpoint = process.env.AWS_LAMBDA_HTTP_ENDPOINT?.trim();
@@ -235,6 +239,13 @@ cpSync(BUILD_DIR, join(OUT_DIR, 'build'), {
   filter: (srcPath) => !srcPath.endsWith('.map'),
 });
 
+// Copy server-side OG rendering assets (Nordwand Mono + Inter TTF fonts & pre-rendered mascot PNGs).
+if (!existsSync(join(OG_ASSETS_SRC_DIR, 'fonts', 'NordwandMono-Bold.ttf'))) {
+  console.error(`error: OG rendering assets not found at ${OG_ASSETS_SRC_DIR}`);
+  process.exit(1);
+}
+cpSync(OG_ASSETS_SRC_DIR, join(OUT_DIR, 'og-assets'), { recursive: true });
+
 writeFileSync(
   join(OUT_DIR, 'package.json'),
   `${JSON.stringify({ name: 'inkytinky-web-ssr', private: true, type: 'module' }, null, 2)}\n`,
@@ -242,19 +253,28 @@ writeFileSync(
 );
 writeFileSync(join(OUT_DIR, 'index.js'), LAMBDA_SERVER_INDEX_JS, 'utf8');
 
-// Verify all SSR server entry modules load cleanly under `--no-experimental-require-module`
-// (matching AWS Lambda Web Functions `nodejs24.x` runtime constraints).
+// Verify all SSR server entry modules and dynamic OG endpoints load cleanly under
+// `--no-experimental-require-module` (matching AWS Lambda Web Functions `nodejs24.x` constraints).
 execFileSync(
   process.execPath,
   [
     '--no-experimental-require-module',
     '--input-type=module',
     '-e',
-    `import { handler } from ${JSON.stringify(join(OUT_DIR, 'build', 'handler.js'))};
+    `process.env.OG_ASSETS_DIR = ${JSON.stringify(join(OUT_DIR, 'og-assets'))};
+     import { handler } from ${JSON.stringify(join(OUT_DIR, 'build', 'handler.js'))};
      import * as projectPage from ${JSON.stringify(join(OUT_DIR, 'build', 'server', 'entries', 'pages', 'projects', '_slug_', '_page.server.ts.js'))};
      import * as docPage from ${JSON.stringify(join(OUT_DIR, 'build', 'server', 'entries', 'pages', 'doc', '_...path_', '_page.server.ts.js'))};
-     if (typeof handler !== 'function' || typeof projectPage.load !== 'function' || typeof docPage.load !== 'function') {
-       throw new Error('Packaged SSR handler or route loaders failed sanity check');
+     import * as projectOg from ${JSON.stringify(join(OUT_DIR, 'build', 'server', 'entries', 'endpoints', 'og', 'projects', '_slug_.png', '_server.ts.js'))};
+     import * as docOg from ${JSON.stringify(join(OUT_DIR, 'build', 'server', 'entries', 'endpoints', 'og', 'doc', '_...path_', '_server.ts.js'))};
+     if (
+       typeof handler !== 'function' ||
+       typeof projectPage.load !== 'function' ||
+       typeof docPage.load !== 'function' ||
+       typeof projectOg.GET !== 'function' ||
+       typeof docOg.GET !== 'function'
+     ) {
+       throw new Error('Packaged SSR handler, route loaders, or OG image endpoints failed sanity check');
      }`,
   ],
   { stdio: 'inherit' },

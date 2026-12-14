@@ -21,6 +21,21 @@ const WEB_DIR = resolve(SCRIPT_DIR, '..');
 const BANNER_DIR = join(WEB_DIR, 'src', 'lib', 'banner');
 const FONTS_DIR = join(WEB_DIR, 'static', 'fonts');
 const OUT_DIR = join(WEB_DIR, 'static', 'og');
+const MASCOT_PANELS_DIR = join(WEB_DIR, 'src', 'lib', 'server', 'og-assets', 'mascots');
+
+/** Diverse mascot panel accents matching `src/lib/banner/pick.ts` for runtime OG compositing. */
+const DIVERSE_MASCOT_PANELS = [
+  { id: 'tokyo', glow: 'rgba(224, 108, 168, 0.22)' },
+  { id: 'lagos', glow: 'rgba(224, 190, 114, 0.20)' },
+  { id: 'delhi', glow: 'rgba(232, 168, 72, 0.20)' },
+  { id: 'rio', glow: 'rgba(226, 100, 112, 0.22)' },
+  { id: 'london', glow: 'rgba(126, 207, 164, 0.20)' },
+  { id: 'shanghai', glow: 'rgba(108, 214, 168, 0.22)' },
+  { id: 'sydney', glow: 'rgba(92, 156, 230, 0.22)' },
+  { id: 'cdmx', glow: 'rgba(240, 154, 66, 0.20)' },
+  { id: 'nairobi', glow: 'rgba(168, 132, 240, 0.22)' },
+  { id: 'istanbul', glow: 'rgba(230, 164, 152, 0.20)' },
+];
 
 function loadFontDataUri(filename) {
   const buf = readFileSync(join(FONTS_DIR, filename));
@@ -537,25 +552,125 @@ function buildCardHtml(card) {
 </html>`;
 }
 
+function buildMascotPanelHtml(panel) {
+  const mascot = MASCOTS[panel.id];
+  const asciiHtml = renderAsciiHtml(mascot.data);
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  @font-face {
+    font-family: 'Nordwand Mono';
+    src: url('${FONT_MEDIUM}') format('woff2');
+    font-weight: 500;
+    font-style: normal;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 524px;
+    height: 630px;
+    overflow: hidden;
+    background: #090d14;
+  }
+  .art-col {
+    position: relative;
+    width: 524px;
+    height: 630px;
+    background-color: #090d14;
+    background-image:
+      radial-gradient(circle at 52% 48%, ${panel.glow} 0%, rgba(13, 19, 29, 0.72) 56%, rgba(9, 13, 20, 0.94) 100%),
+      linear-gradient(to right, rgba(30, 45, 68, 0.36) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(30, 45, 68, 0.36) 1px, transparent 1px);
+    background-size: 100% 100%, 40px 40px, 40px 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .art-inner-bracket {
+    position: absolute;
+    width: 12px;
+    height: 12px;
+    border-color: #2e4566;
+    border-style: solid;
+    z-index: 3;
+  }
+  .ab-tl { top: 28px; left: 24px; border-width: 1px 0 0 1px; }
+  .ab-tr { top: 28px; right: 28px; border-width: 1px 1px 0 0; }
+  .ab-bl { bottom: 28px; left: 24px; border-width: 0 0 1px 1px; }
+  .ab-br { bottom: 28px; right: 28px; border-width: 0 1px 1px 0; }
+  .ascii-art {
+    margin: 0;
+    padding: 0;
+    font-family: 'Nordwand Mono', monospace;
+    font-size: 7.45px;
+    line-height: 8.65px;
+    font-weight: 500;
+    letter-spacing: 0;
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0, "dlig" 0;
+    white-space: pre;
+    color: #9eb3cc;
+    text-shadow: 0 0 18px rgba(9, 13, 20, 0.85);
+  }
+</style>
+</head>
+<body>
+  <div class="art-col">
+    <div class="art-inner-bracket ab-tl"></div>
+    <div class="art-inner-bracket ab-tr"></div>
+    <div class="art-inner-bracket ab-bl"></div>
+    <div class="art-inner-bracket ab-br"></div>
+    <pre class="ascii-art">${asciiHtml}</pre>
+  </div>
+</body>
+</html>`;
+}
+
 async function main() {
+  const mascotsOnly = process.argv.includes('--mascots-only');
   mkdirSync(OUT_DIR, { recursive: true });
+  mkdirSync(MASCOT_PANELS_DIR, { recursive: true });
   const browser = await chromium.launch();
   try {
-    const context = await browser.newContext({
-      viewport: { width: 1200, height: 630 },
+    if (!mascotsOnly) {
+      const context = await browser.newContext({
+        viewport: { width: 1200, height: 630 },
+        deviceScaleFactor: 1,
+      });
+      const page = await context.newPage();
+
+      for (const card of CARDS) {
+        const html = buildCardHtml(card);
+        await page.setContent(html, { waitUntil: 'load' });
+        await page.evaluate(() => document.fonts.ready);
+        const outPath = join(OUT_DIR, card.file);
+        await page.screenshot({ path: outPath, type: 'png' });
+        const sizeKb = (statSync(outPath).size / 1024).toFixed(1);
+        console.log(`generated static/og/${card.file} (${sizeKb} KiB, mascot=${card.mascot})`);
+      }
+      await context.close();
+    }
+
+    const panelContext = await browser.newContext({
+      viewport: { width: 524, height: 630 },
       deviceScaleFactor: 1,
     });
-    const page = await context.newPage();
+    const panelPage = await panelContext.newPage();
 
-    for (const card of CARDS) {
-      const html = buildCardHtml(card);
-      await page.setContent(html, { waitUntil: 'load' });
-      await page.evaluate(() => document.fonts.ready);
-      const outPath = join(OUT_DIR, card.file);
-      await page.screenshot({ path: outPath, type: 'png' });
+    for (const panel of DIVERSE_MASCOT_PANELS) {
+      const html = buildMascotPanelHtml(panel);
+      await panelPage.setContent(html, { waitUntil: 'load' });
+      await panelPage.evaluate(() => document.fonts.ready);
+      const outPath = join(MASCOT_PANELS_DIR, `${panel.id}.png`);
+      await panelPage.screenshot({ path: outPath, type: 'png' });
       const sizeKb = (statSync(outPath).size / 1024).toFixed(1);
-      console.log(`generated static/og/${card.file} (${sizeKb} KiB, mascot=${card.mascot})`);
+      console.log(`generated src/lib/server/og-assets/mascots/${panel.id}.png (${sizeKb} KiB)`);
     }
+    await panelContext.close();
   } finally {
     await browser.close();
   }

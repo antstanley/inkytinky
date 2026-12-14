@@ -14,6 +14,8 @@
     normalizeRelationEdges,
     type NormalizedRelationEdge,
   } from '#lib/search/helpers.ts';
+  import { pickDiverseMascotMeta } from '#lib/banner/pick.ts';
+  import { buildNoteOgImagePath, resolveNoteMascotSeed } from '#lib/seo/og.ts';
   import type { PageProps } from './$types';
 
   let { data }: PageProps = $props();
@@ -162,12 +164,25 @@
   let trustLabel = $derived(
     extractRecordLabel(activeSelectedItem?.trust, ['declared_trust_tier', 'tier', 'status']),
   );
+  let ogDocTitle = $derived(activeSelectedItem?.title ?? data.docTitle ?? corpusPath);
+  let ogImagePath = $derived(
+    corpusPath.length > 0 ? buildNoteOgImagePath(corpusPath, data.docHash) : undefined,
+  );
+  let ogImageAlt = $derived.by(() => {
+    if (corpusPath.length === 0) {
+      return undefined;
+    }
+    const mascot = pickDiverseMascotMeta(resolveNoteMascotSeed(corpusPath));
+    return `${ogDocTitle} — inkytinky citation relations card featuring the ${mascot.name} cyberpunk ASCII mascot`;
+  });
 </script>
 
 <OpenGraphHead
   preset="relations"
-  title={`Relations: ${activeSelectedItem?.title ?? data.docTitle ?? corpusPath} · inkytinky`}
+  title={`Relations: ${ogDocTitle} · inkytinky`}
   description={activeSelectedItem?.description ?? data.docDescription ?? undefined}
+  imagePath={ogImagePath}
+  imageAlt={ogImageAlt}
 />
 
 <div class="relations-page">

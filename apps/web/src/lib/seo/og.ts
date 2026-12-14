@@ -7,6 +7,7 @@
 
 import { ARCHITECTURE_LABELS, FORGE_LABELS } from '#lib/projects/url.ts';
 import type { ProjectDetailResponse } from '#lib/schemas.ts';
+import { encodeCorpusRoutePath } from '#lib/search/helpers.ts';
 
 const OG_SITE_NAME = 'inkytinky';
 export const OG_DEFAULT_ORIGIN = 'https://inkytinky.dev';
@@ -40,6 +41,8 @@ export type OgCardKey =
   | 'graph'
   | 'status';
 
+export type OgImagePath = `/og/${string}.png` | `/og/${string}.png?v=${string}`;
+
 interface OgRoutePreset {
   readonly key: OgCardKey;
   readonly label: string;
@@ -62,7 +65,7 @@ interface ResolvedOpenGraph {
   readonly title: string;
   readonly description: string;
   readonly canonicalUrl: string;
-  readonly imagePath: `/og/${string}.png`;
+  readonly imagePath: OgImagePath;
   readonly imageUrl: string;
   readonly imageAlt: string;
   readonly imageWidth: number;
@@ -76,7 +79,7 @@ interface OpenGraphOverrides {
   readonly title?: string | undefined;
   readonly description?: string | undefined;
   readonly ogType?: OgType | undefined;
-  readonly imagePath?: `/og/${string}.png` | undefined;
+  readonly imagePath?: OgImagePath | undefined;
   readonly imageAlt?: string | undefined;
 }
 
@@ -287,7 +290,7 @@ function humanizeProjectSlug(rawSlug: string): string {
 }
 
 /** Formats a corpus path (`notes/article/inkling-ikv.md`) into a readable title. */
-function humanizeCorpusPath(rawPath: string): string {
+export function humanizeCorpusPath(rawPath: string): string {
   let decoded = rawPath;
   try {
     decoded = decodeURIComponent(rawPath);
@@ -319,6 +322,54 @@ function clampOgText(input: string, maxChars: number): string {
   return `${cut.trimEnd()}…`;
 }
 
+/** Produces a short deterministic 8-hex version token for `?v=` OG image cache-busting. */
+export function computeOgVersionToken(parts: readonly (string | undefined)[]): string {
+  const joined = parts.map((p) => (p ?? '').trim()).join('|');
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < joined.length; i += 1) {
+    hash ^= joined.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+function sanitizeVersionParam(version: string | undefined): string | undefined {
+  if (version === undefined) {
+    return undefined;
+  }
+  const clean = version
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]/g, '')
+    .slice(0, 32);
+  return clean.length > 0 ? clean : undefined;
+}
+
+/** Builds the dynamic OG PNG route path for a project slug, with optional `?v=` cache-buster. */
+export function buildProjectOgImagePath(slug: string, version?: string): OgImagePath {
+  const encodedSlug = encodeURIComponent(slug.trim());
+  const cleanVersion = sanitizeVersionParam(version);
+  return cleanVersion !== undefined
+    ? `/og/projects/${encodedSlug}.png?v=${cleanVersion}`
+    : `/og/projects/${encodedSlug}.png`;
+}
+
+/** Computes the deterministic mascot seed for a corpus note path (aligning project notes with `/projects/[slug]`). */
+export function resolveNoteMascotSeed(corpusPath: string): string {
+  if (corpusPath.startsWith('notes/projects/') && corpusPath.endsWith('.md')) {
+    return corpusPath.slice('notes/projects/'.length, -'.md'.length);
+  }
+  return corpusPath;
+}
+
+/** Builds the dynamic OG PNG route path for a corpus note path, with optional `?v=` cache-buster. */
+export function buildNoteOgImagePath(corpusPath: string, version?: string): OgImagePath {
+  const encodedPath = encodeCorpusRoutePath(corpusPath.trim().replace(/^\/+/, ''));
+  const cleanVersion = sanitizeVersionParam(version);
+  return cleanVersion !== undefined
+    ? `/og/doc/${encodedPath}.png?v=${cleanVersion}`
+    : `/og/doc/${encodedPath}.png`;
+}
+
 /** Resolves complete Open Graph metadata for any route pathname + optional live page overrides. */
 export function resolveOpenGraphForPath(
   rawPathname: string,
@@ -331,6 +382,7 @@ export function resolveOpenGraphForPath(
   let preset = getOgPreset('home');
   let derivedTitle: string | undefined;
   let derivedDescription: string | undefined;
+  let derivedImagePath: OgImagePath | undefined;
 
   if (pathname === '/' || pathname === '/index.html') {
     preset = getOgPreset('home');
@@ -345,6 +397,7 @@ export function resolveOpenGraphForPath(
       const label = humanizeProjectSlug(slug);
       derivedTitle = `${label} — Projects — inkytinky`;
       derivedDescription = `Automated Inkling 2 Mini GPU assessment for ${label}: architecture breakdown, benchmarks, corpus citations, and L40S inference telemetry.`;
+      derivedImagePath = `/og/projects/${slug}.png`;
     }
   } else if (pathname === '/search') {
     preset = getOgPreset('search');
@@ -359,6 +412,7 @@ export function resolveOpenGraphForPath(
       const label = humanizeCorpusPath(docPath);
       derivedTitle = `Relations: ${label} · inkytinky`;
       derivedDescription = `Explore incoming dependents and outgoing research citations for ${docPath} in the Inkling OKF v0.2 corpus.`;
+      derivedImagePath = `/og/doc/${docPath}.png`;
     }
   } else if (pathname === '/graph') {
     preset = getOgPreset('graph');
@@ -369,6 +423,7 @@ export function resolveOpenGraphForPath(
       const label = humanizeCorpusPath(docPath);
       derivedTitle = `Graph: ${label} · inkytinky`;
       derivedDescription = `Interactive concentric citation topology around ${docPath} side-by-side with the verified OKF v0.2 note.`;
+      derivedImagePath = `/og/doc/${docPath}.png`;
     }
   } else if (pathname.startsWith('/doc/')) {
     preset = getOgPreset('doc');
@@ -377,6 +432,7 @@ export function resolveOpenGraphForPath(
       const label = humanizeCorpusPath(docPath);
       derivedTitle = `${label} · inkytinky`;
       derivedDescription = `Citation-verified OKF v0.2 research note (${docPath}) with BLAKE3 provenance and live corpus links.`;
+      derivedImagePath = `/og/doc/${docPath}.png`;
     }
   }
 
@@ -385,7 +441,7 @@ export function resolveOpenGraphForPath(
     overrides?.description ?? derivedDescription ?? preset.description,
     200,
   );
-  const imagePath = overrides?.imagePath ?? preset.imagePath;
+  const imagePath = overrides?.imagePath ?? derivedImagePath ?? preset.imagePath;
   const imageAlt = overrides?.imageAlt ?? preset.imageAlt;
   const ogType = overrides?.ogType ?? preset.ogType;
   const canonicalPath = pathname === '/index.html' ? '/' : pathname;

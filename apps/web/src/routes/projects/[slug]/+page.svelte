@@ -21,7 +21,12 @@
   import type { ProjectDetailResponse } from '#lib/schemas.ts';
   import { searchClient } from '#lib/search/client.svelte.ts';
   import { encodeCorpusRoutePath } from '#lib/search/helpers.ts';
-  import { formatProjectOgDescription } from '#lib/seo/og.ts';
+  import { pickDiverseMascotMeta } from '#lib/banner/pick.ts';
+  import {
+    buildProjectOgImagePath,
+    computeOgVersionToken,
+    formatProjectOgDescription,
+  } from '#lib/seo/og.ts';
   import type { PageProps } from './$types';
 
   let { data }: PageProps = $props();
@@ -202,13 +207,44 @@
   let ogDescription = $derived(
     detail ? formatProjectOgDescription(detail.project) : data.ogDescription,
   );
+  let ogImagePath = $derived.by(() => {
+    if (slug.length === 0) {
+      return undefined;
+    }
+    const version = detail
+      ? computeOgVersionToken([
+          detail.project.status,
+          detail.project.updated_at,
+          detail.project.display_name,
+          detail.project.summary,
+          detail.project.primary_language,
+          detail.project.license,
+          detail.project.architectures.join(','),
+        ])
+      : undefined;
+    return buildProjectOgImagePath(slug, version);
+  });
+  let ogImageAlt = $derived.by(() => {
+    const label = detail?.project.display_name ?? slug;
+    if (label.length === 0) {
+      return undefined;
+    }
+    const mascot = pickDiverseMascotMeta(slug);
+    return `${label} — inkytinky project assessment card featuring the ${mascot.name} cyberpunk ASCII mascot`;
+  });
 
   function shortSha(sha: string | undefined): string {
     return sha !== undefined ? sha.slice(0, 12) : 'pending';
   }
 </script>
 
-<OpenGraphHead preset="project-detail" title={ogTitle} description={ogDescription} />
+<OpenGraphHead
+  preset="project-detail"
+  title={ogTitle}
+  description={ogDescription}
+  imagePath={ogImagePath}
+  imageAlt={ogImageAlt}
+/>
 
 <div class="project-detail-page">
   <nav class="breadcrumb" aria-label="Breadcrumb">

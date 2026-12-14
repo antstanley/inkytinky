@@ -22,6 +22,8 @@
     normalizeRelationEdges,
     type NormalizedRelationEdge,
   } from '#lib/search/helpers.ts';
+  import { pickDiverseMascotMeta } from '#lib/banner/pick.ts';
+  import { buildNoteOgImagePath, resolveNoteMascotSeed } from '#lib/seo/og.ts';
 
   interface Props {
     corpusPath: string;
@@ -258,12 +260,21 @@
     navHistory.length > 0 ? (navHistory[navHistory.length - 1] ?? null) : null,
   );
   let shortHash = $derived(loaded !== null ? loaded.verification.computed_hash.slice(0, 19) : '');
-  let mascotSeed = $derived.by(() => {
-    const p = loaded?.path ?? corpusPath;
-    if (p.startsWith('notes/projects/') && p.endsWith('.md')) {
-      return p.slice('notes/projects/'.length, -'.md'.length);
+  let mascotSeed = $derived(resolveNoteMascotSeed(loaded?.path ?? corpusPath));
+  let ogImagePath = $derived.by(() => {
+    const target = loaded?.path ?? corpusPath;
+    if (target.length === 0) {
+      return undefined;
     }
-    return p;
+    const hashVersion = loaded?.verification.computed_hash.replace(/^blake3:/, '').slice(0, 10);
+    return buildNoteOgImagePath(target, hashVersion);
+  });
+  let ogImageAlt = $derived.by(() => {
+    if (displayTitle.length === 0) {
+      return undefined;
+    }
+    const mascot = pickDiverseMascotMeta(mascotSeed);
+    return `${displayTitle} — inkytinky research note preview card featuring the ${mascot.name} cyberpunk ASCII mascot`;
   });
 </script>
 
@@ -276,6 +287,8 @@
     loaded?.lookupItem?.description ??
     loaded?.ogExcerpt ??
     undefined}
+  imagePath={ogImagePath}
+  imageAlt={ogImageAlt}
 />
 
 <div class="split-workspace">

@@ -3,6 +3,7 @@
   import {
     OG_DEFAULT_ORIGIN,
     type OgCardKey,
+    type OgImagePath,
     type OgType,
     getOgPreset,
     resolveOpenGraphForPath,
@@ -14,7 +15,7 @@
     title?: string | undefined;
     description?: string | undefined;
     ogType?: OgType | undefined;
-    imagePath?: `/og/${string}.png` | undefined;
+    imagePath?: OgImagePath | undefined;
     imageAlt?: string | undefined;
   }
 

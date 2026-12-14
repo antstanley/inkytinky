@@ -88,6 +88,7 @@ export class CdnConstruct extends Construct {
     const ssrSecurityHeadersPolicy = createSsrSecurityHeadersPolicy(this, config.envName);
     const staticSecurityHeadersPolicy = createStaticSecurityHeadersPolicy(this, config.envName);
     const ssrCachePolicy = createSsrCachePolicy(this, config.envName);
+    const ssrOgImageCachePolicy = createSsrOgImageCachePolicy(this, config.envName);
 
     const webSsrOrigin = new HttpOrigin(webFunctionEndpointDomainName, {
       protocolPolicy: OriginProtocolPolicy.HTTPS_ONLY,
@@ -169,10 +170,12 @@ export class CdnConstruct extends Construct {
       additionalBehaviors: buildAdditionalBehaviors(
         this,
         config.envName,
+        webSsrOrigin,
         webAssetsOrigin,
         apiOrigin,
         corpusOrigin,
         corpusKeyGroup,
+        ssrOgImageCachePolicy,
         staticSecurityHeadersPolicy,
       ),
     });
@@ -230,10 +233,12 @@ function denyCloudFrontIndexState(corpusDataBucket: Bucket): void {
 function buildAdditionalBehaviors(
   scope: Construct,
   envName: string,
+  webSsrOrigin: IOrigin,
   webAssetsOrigin: IOrigin,
   apiOrigin: IOrigin,
   corpusOrigin: IOrigin,
   corpusKeyGroup: KeyGroup,
+  ssrOgImageCachePolicy: CachePolicy,
   securityHeadersPolicy: ResponseHeadersPolicy,
 ): Record<string, BehaviorOptions> {
   return {
@@ -249,6 +254,22 @@ function buildAdditionalBehaviors(
       viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
       allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
       cachePolicy: CachePolicy.CACHING_OPTIMIZED,
+      responseHeadersPolicy: securityHeadersPolicy,
+    },
+    '/og/projects/*': {
+      origin: webSsrOrigin,
+      viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+      allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
+      cachePolicy: ssrOgImageCachePolicy,
+      originRequestPolicy: OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+      responseHeadersPolicy: securityHeadersPolicy,
+    },
+    '/og/doc/*': {
+      origin: webSsrOrigin,
+      viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+      allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
+      cachePolicy: ssrOgImageCachePolicy,
+      originRequestPolicy: OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
       responseHeadersPolicy: securityHeadersPolicy,
     },
     '/og/*': {
@@ -384,6 +405,21 @@ function createSsrCachePolicy(scope: Construct, envName: string): CachePolicy {
     queryStringBehavior: CacheQueryStringBehavior.all(),
     enableAcceptEncodingGzip: true,
     enableAcceptEncodingBrotli: true,
+  });
+}
+
+function createSsrOgImageCachePolicy(scope: Construct, envName: string): CachePolicy {
+  return new CachePolicy(scope, 'SsrOgImageCachePolicy', {
+    cachePolicyName: `inkling-ssr-og-image-${envName}`,
+    comment:
+      'Origin-driven edge caching for dynamically rendered 1200x630 project & note OG PNGs keyed solely on ?v=',
+    minTtl: Duration.seconds(0),
+    defaultTtl: Duration.seconds(0),
+    maxTtl: Duration.seconds(86_400),
+    queryStringBehavior: CacheQueryStringBehavior.allowList('v'),
+    // PNGs are already deflate-compressed; edge re-compression wastes CPU.
+    enableAcceptEncodingGzip: false,
+    enableAcceptEncodingBrotli: false,
   });
 }
 
