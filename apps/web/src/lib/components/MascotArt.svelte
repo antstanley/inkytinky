@@ -212,37 +212,30 @@
   class:scroll-dissipate={scrollDissipate}
   class:twinkle-active={twinkleCartridges && isFullyVisible}
 >
-  <span class="corner tl" aria-hidden="true">┌</span>
-  <span class="corner tr" aria-hidden="true">┐</span>
-  <span class="corner bl" aria-hidden="true">└</span>
-  <span class="corner br" aria-hidden="true">┘</span>
-
   {#if scrollDissipate || twinkleCartridges}
-    <pre
-      class="ascii-art"
-      role="img"
-      aria-label={alt}
-    >{#each heroRows as segments, rowIdx (rowIdx)}{@const m = rowMotions[rowIdx] ?? { delay: '0', span: '1', dir: 1, drift: '120', lift: '0' }}<span
-          class="ascii-row"
-          style={scrollDissipate
-            ? `--row-delay:${m.delay};--row-span:${m.span};--row-dir:${m.dir};--row-drift:${m.drift};--row-lift:${m.lift};`
-            : undefined}
-        >{#each segments as seg, segIdx (segIdx)}{#if seg.twinkle}<span
-              class="cartridge-glyph"
-              style="color:{seg.color};--tw-dur:{seg.dur};--tw-delay:{seg.delay};"
-              >{seg.text}</span
-            >{:else if seg.color !== null}<span style="color: {seg.color}">{seg.text}</span
-            >{:else}{seg.text}{/if}{/each}</span
-      >{/each}</pre>
+    <pre class="ascii-art" role="img" aria-label={alt}><span
+        class="ascii-glyphs"
+        aria-hidden="true"
+        >{#each heroRows as segments, rowIdx (rowIdx)}{@const m = rowMotions[rowIdx] ?? { delay: '0', span: '1', dir: 1, drift: '120', lift: '0' }}<span
+            class="ascii-row"
+            style={scrollDissipate
+              ? `--row-delay:${m.delay};--row-span:${m.span};--row-dir:${m.dir};--row-drift:${m.drift};--row-lift:${m.lift};`
+              : undefined}
+          >{#each segments as seg, segIdx (segIdx)}{#if seg.twinkle}<span
+                class="cartridge-glyph"
+                style="color:{seg.color};--tw-dur:{seg.dur};--tw-delay:{seg.delay};"
+                >{seg.text}</span
+              >{:else if seg.color !== null}<span style="color: {seg.color}">{seg.text}</span
+              >{:else}{seg.text}{/if}{/each}</span
+        >{/each}</span
+      ></pre>
   {:else}
-    <pre
-      class="ascii-art"
-      role="img"
-      aria-label={alt}
-    >{#each art.data_rows as row, rowIdx (rowIdx)}{#each row as run, runIdx (runIdx)}{#if run[1] !== null}<span style="color: {run[1]}">{run[0]}</span>{:else}{run[0]}{/if}{/each}{#if rowIdx < art.data_rows.length - 1}{'\n'}{/if}{/each}</pre>
+    <pre class="ascii-art" role="img" aria-label={alt}><span
+        class="ascii-glyphs"
+        aria-hidden="true"
+        >{#each art.data_rows as row, rowIdx (rowIdx)}{#each row as run, runIdx (runIdx)}{#if run[1] !== null}<span style="color: {run[1]}">{run[0]}</span>{:else}{run[0]}{/if}{/each}{#if rowIdx < art.data_rows.length - 1}{'\n'}{/if}{/each}</span
+      ></pre>
   {/if}
-
-  <div class="floor-fade" aria-hidden="true"></div>
 
   {#if caption !== undefined && caption.length > 0}
     <p class="stage-caption">
@@ -261,17 +254,15 @@
     justify-content: center;
     width: 100%;
     height: 100%;
-    background: radial-gradient(
-      circle at 50% 46%,
-      var(--surface-accent-subtle) 0%,
-      transparent 58%
-    );
+    background: transparent;
+    border: none;
     overflow: hidden;
   }
 
   .mascot-stage.variant-compact {
-    padding: 16px 12px 14px;
-    gap: 10px;
+    padding: 4px;
+    gap: 8px;
+    overflow: visible;
   }
 
   .ascii-art {
@@ -289,6 +280,9 @@
       'dlig' 0,
       'calt' 0;
     user-select: none;
+    filter: drop-shadow(0 18px 28px rgba(0, 0, 0, 0.95))
+      drop-shadow(0 6px 12px rgba(0, 0, 0, 0.88))
+      drop-shadow(0 2px 4px rgba(0, 0, 0, 0.9));
   }
 
   .scroll-dissipate {
@@ -309,8 +303,8 @@
     );
   }
 
-  .scroll-dissipate .corner {
-    opacity: calc(1 - min(1, var(--scroll-p, 0) * 1.4));
+  .ascii-glyphs {
+    display: contents;
   }
 
   .ascii-row {
@@ -368,10 +362,6 @@
       will-change: auto;
     }
 
-    .scroll-dissipate .corner {
-      opacity: 1;
-    }
-
     .twinkle-active .cartridge-glyph {
       animation: none;
     }
@@ -380,99 +370,31 @@
   .variant-compact .ascii-art {
     font-size: 3.7px;
     line-height: 3.95px;
+    filter: drop-shadow(0 14px 20px rgba(0, 0, 0, 0.95))
+      drop-shadow(0 5px 10px rgba(0, 0, 0, 0.88))
+      drop-shadow(0 2px 3px rgba(0, 0, 0, 0.9));
   }
 
   .variant-avatar {
-    width: 96px;
-    height: 92px;
-    padding: 4px;
+    width: 92px;
+    height: 88px;
+    padding: 0;
     gap: 0;
-    border: 1px solid var(--border-subtle);
-    border-top-color: var(--mascot-accent, var(--border-subtle));
-    border-radius: var(--radius-sm);
-    background-color: var(--surface-canvas);
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    overflow: visible;
   }
 
   .variant-avatar .ascii-art {
+    position: absolute;
     font-size: 3.7px;
     line-height: 3.95px;
     transform: scale(0.35);
     transform-origin: center center;
-  }
-
-  .variant-avatar .corner {
-    display: none;
-  }
-
-  .variant-avatar .floor-fade {
-    height: 12px;
-  }
-
-  .corner {
-    position: absolute;
-    font-family: var(--font-mono);
-    font-size: 14px;
-    line-height: 1;
-    color: var(--border-corner);
-    pointer-events: none;
-  }
-
-  .variant-compact .corner {
-    font-size: 12px;
-  }
-
-  .corner.tl {
-    top: 6px;
-    left: 6px;
-  }
-
-  .corner.tr {
-    top: 6px;
-    right: 6px;
-  }
-
-  .corner.bl {
-    bottom: 6px;
-    left: 6px;
-  }
-
-  .corner.br {
-    bottom: 6px;
-    right: 6px;
-  }
-
-  .variant-compact .corner.tl,
-  .variant-compact .corner.tr {
-    top: 8px;
-  }
-
-  .variant-compact .corner.bl,
-  .variant-compact .corner.br {
-    bottom: 8px;
-  }
-
-  .variant-compact .corner.tl,
-  .variant-compact .corner.bl {
-    left: 10px;
-  }
-
-  .variant-compact .corner.tr,
-  .variant-compact .corner.br {
-    right: 10px;
-  }
-
-  .floor-fade {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 28px;
-    background: linear-gradient(to bottom, transparent, var(--mascot-fade-bg, var(--surface-banner)));
-    pointer-events: none;
-  }
-
-  .variant-compact .floor-fade {
-    height: 20px;
+    filter: drop-shadow(0 22px 30px rgba(0, 0, 0, 0.96))
+      drop-shadow(0 8px 14px rgba(0, 0, 0, 0.9))
+      drop-shadow(0 3px 5px rgba(0, 0, 0, 0.92));
   }
 
   .stage-caption {

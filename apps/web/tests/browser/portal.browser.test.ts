@@ -194,12 +194,19 @@ describe('Approved L2a Sharp Dense ASCII hero banner visual, font, responsive & 
     }
 
     await page.viewport(1360, 900);
-    const axeResults = await axe.run(document.body, {
-      runOnly: {
-        type: 'tag',
-        values: ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'],
+    const axeResults = await axe.run(
+      {
+        include: [document.body],
+        // Decorative ASCII pixel glyphs inside `role="img"` are graphical art, not prose text.
+        exclude: ['pre.ascii-art[role="img"] .ascii-glyphs'],
       },
-    });
+      {
+        runOnly: {
+          type: 'tag',
+          values: ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'],
+        },
+      },
+    );
     expect(
       axeResults.violations,
       `axe-core WCAG 2.2 AA violations: ${JSON.stringify(axeResults.violations, null, 2)}`,
@@ -267,12 +274,19 @@ describe('Approved L2a Sharp Dense ASCII hero banner visual, font, responsive & 
     }
 
     await page.viewport(1360, 900);
-    const axeResults = await axe.run(document.body, {
-      runOnly: {
-        type: 'tag',
-        values: ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'],
+    const axeResults = await axe.run(
+      {
+        include: [document.body],
+        // Decorative ASCII pixel glyphs inside `role="img"` are graphical art, not prose text.
+        exclude: ['pre.ascii-art[role="img"] .ascii-glyphs'],
       },
-    });
+      {
+        runOnly: {
+          type: 'tag',
+          values: ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'],
+        },
+      },
+    );
     expect(
       axeResults.violations,
       `axe-core WCAG 2.2 AA violations: ${JSON.stringify(axeResults.violations, null, 2)}`,

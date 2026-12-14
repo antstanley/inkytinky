@@ -181,7 +181,6 @@
     z-index: 1;
     display: flex;
     overflow: hidden;
-    --mascot-fade-bg: var(--surface-canvas);
   }
 
   @media (max-width: 1199px) {
