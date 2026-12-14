@@ -106,7 +106,14 @@ async function ensureWasmReady(): Promise<void> {
     wasmReadyPromise = (async () => {
       const wasmPath = requireFromHere.resolve('@resvg/resvg-wasm/index_bg.wasm');
       const wasmBytes = readFileSync(wasmPath);
-      await initWasm(wasmBytes);
+      try {
+        await initWasm(wasmBytes);
+      } catch (err: unknown) {
+        // Under Vite SSR HMR, this module can re-evaluate while `@resvg/resvg-wasm` stays initialized.
+        if (!(err instanceof Error && err.message.includes('Already initialized'))) {
+          throw err;
+        }
+      }
     })().catch((err: unknown) => {
       wasmReadyPromise = null;
       throw err;
@@ -139,13 +146,20 @@ function loadMascotPanelDataUri(mascotId: DiverseMascotId): string {
 }
 
 function sanitizeText(raw: string): string {
-  // Strip C0/C1 control characters and collapse whitespace for safe SVG text layout.
+  // Strip C0/C1 control characters, lone UTF-16 surrogates, and XML 1.0 non-characters.
   let out = '';
   for (const ch of raw) {
     const code = ch.codePointAt(0) ?? 0;
     if (code === 0x09 || code === 0x0a || code === 0x0d) {
       out += ' ';
-    } else if (code >= 0x20 && code !== 0x7f && (code < 0x80 || code > 0x9f)) {
+    } else if (
+      code >= 0x20 &&
+      code !== 0x7f &&
+      (code < 0x80 || code > 0x9f) &&
+      (code < 0xd800 || code > 0xdfff) &&
+      code !== 0xfffe &&
+      code !== 0xffff
+    ) {
       out += ch;
     }
   }
@@ -163,14 +177,32 @@ function escapeXml(text: string): string {
 
 function clampSingleLine(text: string, maxChars: number): string {
   const clean = sanitizeText(text);
-  if (clean.length <= maxChars) {
+  const chars = Array.from(clean);
+  if (chars.length <= maxChars) {
     return clean;
   }
-  return `${clean.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+  return `${chars
+    .slice(0, Math.max(1, maxChars - 1))
+    .join('')
+    .trimEnd()}…`;
+}
+
+function isWideGlyph(code: number): boolean {
+  return (
+    code >= 0x1f000 ||
+    (code >= 0x2e80 && code <= 0x9fff) ||
+    (code >= 0xac00 && code <= 0xd7af) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xff01 && code <= 0xff60)
+  );
 }
 
 /** Estimates relative visual width in average character units for Inter proportional text. */
 function charWidthWeight(ch: string, isMono: boolean): number {
+  const code = ch.codePointAt(0) ?? 0;
+  if (isWideGlyph(code)) {
+    return 1.6;
+  }
   if (isMono) {
     return 1;
   }
@@ -204,7 +236,7 @@ function truncateToUnits(text: string, maxUnits: number, isMono: boolean): strin
   let units = 0;
   for (const ch of text) {
     const w = charWidthWeight(ch, isMono);
-    if (units + w > limit) {
+    if (acc.length > 0 && units + w > limit) {
       break;
     }
     acc += ch;
@@ -213,16 +245,21 @@ function truncateToUnits(text: string, maxUnits: number, isMono: boolean): strin
   return `${acc.trimEnd()}…`;
 }
 
+interface WrappedTextResult {
+  readonly lines: readonly string[];
+  readonly truncated: boolean;
+}
+
 /** Word-wraps text cleanly to `maxLines` within `maxUnits` per line, truncating overflow with `…`. */
 function wrapText(
   raw: string,
   maxUnits: number,
   maxLines: number,
   isMono: boolean,
-): readonly string[] {
+): WrappedTextResult {
   const clean = sanitizeText(raw);
   if (clean.length === 0) {
-    return [];
+    return { lines: [], truncated: false };
   }
 
   const words = clean.split(' ');
@@ -248,7 +285,7 @@ function wrapText(
         while (rest.length > 0) {
           if (lines.length === maxLines - 1) {
             lines.push(truncateToUnits(rest, maxUnits, isMono));
-            return lines;
+            return { lines, truncated: true };
           }
           let chunk = '';
           let chunkUnits = 0;
@@ -281,7 +318,7 @@ function wrapText(
       if (lines.length === maxLines - 1) {
         const remaining = [current, ...words.slice(i)].join(' ');
         lines.push(truncateToUnits(remaining, maxUnits, isMono));
-        return lines;
+        return { lines, truncated: true };
       }
       lines.push(current);
       if (wordUnits <= maxUnits) {
@@ -298,7 +335,7 @@ function wrapText(
   if (current.length > 0) {
     lines.push(current);
   }
-  return lines;
+  return { lines, truncated: false };
 }
 
 interface TitleLayout {
@@ -311,41 +348,42 @@ function layoutTitle(rawTitle: string): TitleLayout {
   const clean = sanitizeText(rawTitle) || 'inkytinky';
   // Leave room for the trailing `_` accent cursor on the final line.
   const singleLine52 = wrapText(clean, 15, 1, true);
-  if (singleLine52.length === 1 && !singleLine52[0]!.endsWith('…')) {
-    return { fontSize: 52, lineHeight: 58, lines: singleLine52 };
+  if (singleLine52.lines.length === 1 && !singleLine52.truncated) {
+    return { fontSize: 52, lineHeight: 58, lines: singleLine52.lines };
   }
 
   const twoLines38 = wrapText(clean, 23, 2, true);
-  if (twoLines38.length <= 2 && !twoLines38[twoLines38.length - 1]!.endsWith('…')) {
-    return { fontSize: 38, lineHeight: 46, lines: twoLines38 };
+  if (twoLines38.lines.length <= 2 && !twoLines38.truncated) {
+    return { fontSize: 38, lineHeight: 46, lines: twoLines38.lines };
   }
 
   const threeLines31 = wrapText(clean, 28, 3, true);
-  return { fontSize: 31, lineHeight: 38, lines: threeLines31 };
+  return { fontSize: 31, lineHeight: 38, lines: threeLines31.lines };
 }
 
 function fitFooterItems(rawItems: readonly string[]): readonly string[] {
   const cleaned = rawItems
     .map((item) => clampSingleLine(item, 24))
     .filter((item) => item.length > 0);
-  const maxTotalChars = 60;
+  const maxTotalUnits = 60;
   const selected: string[] = [];
-  let usedChars = 0;
+  let usedUnits = 0;
 
   for (const item of cleaned) {
+    const itemUnits = measureUnits(item, true);
     const separatorCost = selected.length > 0 ? 4 : 0;
     const diamondAllowance = 2;
     if (selected.length >= 4) {
       break;
     }
-    if (usedChars + separatorCost + item.length + diamondAllowance > maxTotalChars) {
+    if (usedUnits + separatorCost + itemUnits + diamondAllowance > maxTotalUnits) {
       if (selected.length === 0) {
-        selected.push(clampSingleLine(item, maxTotalChars - diamondAllowance));
+        selected.push(truncateToUnits(item, maxTotalUnits - diamondAllowance, true));
       }
       break;
     }
     selected.push(item);
-    usedChars += separatorCost + item.length;
+    usedUnits += separatorCost + itemUnits;
   }
 
   return selected.length > 0 ? selected : ['OKF v0.2', 'Inkling 2 Mini'];
@@ -363,12 +401,15 @@ export function buildDynamicOgSvg(input: DynamicOgCardInput, mascotHref = 'masco
   const kicker = clampSingleLine(input.kicker, 34).toUpperCase();
   const routeChip = clampSingleLine(input.routeChip, 22);
   const chipCharWidth = 7.6;
-  const chipWidth = Math.min(220, Math.max(78, Math.round(routeChip.length * chipCharWidth + 22)));
+  const chipWidth = Math.min(
+    220,
+    Math.max(78, Math.round(measureUnits(routeChip, true) * chipCharWidth + 22)),
+  );
   const chipX = COPY_RIGHT_X - chipWidth;
 
   const titleLayout = layoutTitle(input.title);
   const maxDescLines = titleLayout.lines.length >= 3 ? 3 : 4;
-  const descLines = wrapText(input.description, 49, maxDescLines, false);
+  const descLines = wrapText(input.description, 49, maxDescLines, false).lines;
 
   const brandHeight = 20;
   const gapBrandTitle = 22;
@@ -445,7 +486,7 @@ export function buildDynamicOgSvg(input: DynamicOgCardInput, mascotHref = 'masco
     <circle cx="190" cy="490" r="3" fill="#2e4566" />
   </g>
 
-  <image x="${LEFT_COL_WIDTH}" y="0" width="${RIGHT_COL_WIDTH}" height="${OG_HEIGHT}" href="${mascotHref}" />
+  <image x="${LEFT_COL_WIDTH}" y="0" width="${RIGHT_COL_WIDTH}" height="${OG_HEIGHT}" href="${escapeXml(mascotHref)}" />
   <line x1="${LEFT_COL_WIDTH}" y1="0" x2="${LEFT_COL_WIDTH}" y2="${OG_HEIGHT}" stroke="#1e2d44" stroke-width="1" />
 
   <text x="${COPY_X}" y="68" font-family="Nordwand Mono" font-size="13.5" font-weight="500" letter-spacing="1.2" fill="${accent}">├─ ${escapeXml(kicker)}</text>

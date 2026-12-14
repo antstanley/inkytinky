@@ -344,9 +344,25 @@ function sanitizeVersionParam(version: string | undefined): string | undefined {
   return clean.length > 0 ? clean : undefined;
 }
 
+function safeDecodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+function safeDecodeRoutePath(rawPath: string): string {
+  return rawPath.split('/').map(safeDecodeSegment).join('/');
+}
+
 /** Builds the dynamic OG PNG route path for a project slug, with optional `?v=` cache-buster. */
 export function buildProjectOgImagePath(slug: string, version?: string): OgImagePath {
-  const encodedSlug = encodeURIComponent(slug.trim());
+  const trimmed = slug.trim();
+  if (trimmed.length === 0) {
+    return getOgPreset('project-detail').imagePath;
+  }
+  const encodedSlug = encodeURIComponent(trimmed);
   const cleanVersion = sanitizeVersionParam(version);
   return cleanVersion !== undefined
     ? `/og/projects/${encodedSlug}.png?v=${cleanVersion}`
@@ -363,7 +379,11 @@ export function resolveNoteMascotSeed(corpusPath: string): string {
 
 /** Builds the dynamic OG PNG route path for a corpus note path, with optional `?v=` cache-buster. */
 export function buildNoteOgImagePath(corpusPath: string, version?: string): OgImagePath {
-  const encodedPath = encodeCorpusRoutePath(corpusPath.trim().replace(/^\/+/, ''));
+  const normalized = corpusPath.trim().replace(/^\/+/, '');
+  if (normalized.length === 0) {
+    return getOgPreset('doc').imagePath;
+  }
+  const encodedPath = encodeCorpusRoutePath(normalized);
   const cleanVersion = sanitizeVersionParam(version);
   return cleanVersion !== undefined
     ? `/og/doc/${encodedPath}.png?v=${cleanVersion}`
@@ -392,12 +412,13 @@ export function resolveOpenGraphForPath(
     preset = getOgPreset('projects-new');
   } else if (pathname.startsWith('/projects/')) {
     preset = getOgPreset('project-detail');
-    const slug = pathname.slice('/projects/'.length);
-    if (slug.length > 0) {
-      const label = humanizeProjectSlug(slug);
+    const rawSlug = pathname.slice('/projects/'.length);
+    if (rawSlug.length > 0 && !rawSlug.includes('/')) {
+      const decodedSlug = safeDecodeSegment(rawSlug);
+      const label = humanizeProjectSlug(decodedSlug);
       derivedTitle = `${label} — Projects — inkytinky`;
       derivedDescription = `Automated Inkling 2 Mini GPU assessment for ${label}: architecture breakdown, benchmarks, corpus citations, and L40S inference telemetry.`;
-      derivedImagePath = `/og/projects/${slug}.png`;
+      derivedImagePath = buildProjectOgImagePath(decodedSlug);
     }
   } else if (pathname === '/search') {
     preset = getOgPreset('search');
@@ -407,32 +428,41 @@ export function resolveOpenGraphForPath(
     preset = getOgPreset('relations');
   } else if (pathname.startsWith('/relations/')) {
     preset = getOgPreset('relations');
-    const docPath = pathname.slice('/relations/'.length);
-    if (docPath.length > 0) {
+    const rawDocPath = pathname.slice('/relations/'.length);
+    if (rawDocPath.length > 0) {
+      const docPath = safeDecodeRoutePath(rawDocPath);
       const label = humanizeCorpusPath(docPath);
       derivedTitle = `Relations: ${label} · inkytinky`;
       derivedDescription = `Explore incoming dependents and outgoing research citations for ${docPath} in the Inkling OKF v0.2 corpus.`;
-      derivedImagePath = `/og/doc/${docPath}.png`;
+      if (docPath.endsWith('.md')) {
+        derivedImagePath = buildNoteOgImagePath(docPath);
+      }
     }
   } else if (pathname === '/graph') {
     preset = getOgPreset('graph');
   } else if (pathname.startsWith('/graph/')) {
     preset = getOgPreset('graph');
-    const docPath = pathname.slice('/graph/'.length);
-    if (docPath.length > 0) {
+    const rawDocPath = pathname.slice('/graph/'.length);
+    if (rawDocPath.length > 0) {
+      const docPath = safeDecodeRoutePath(rawDocPath);
       const label = humanizeCorpusPath(docPath);
       derivedTitle = `Graph: ${label} · inkytinky`;
       derivedDescription = `Interactive concentric citation topology around ${docPath} side-by-side with the verified OKF v0.2 note.`;
-      derivedImagePath = `/og/doc/${docPath}.png`;
+      if (docPath.endsWith('.md')) {
+        derivedImagePath = buildNoteOgImagePath(docPath);
+      }
     }
   } else if (pathname.startsWith('/doc/')) {
     preset = getOgPreset('doc');
-    const docPath = pathname.slice('/doc/'.length);
-    if (docPath.length > 0) {
+    const rawDocPath = pathname.slice('/doc/'.length);
+    if (rawDocPath.length > 0) {
+      const docPath = safeDecodeRoutePath(rawDocPath);
       const label = humanizeCorpusPath(docPath);
       derivedTitle = `${label} · inkytinky`;
       derivedDescription = `Citation-verified OKF v0.2 research note (${docPath}) with BLAKE3 provenance and live corpus links.`;
-      derivedImagePath = `/og/doc/${docPath}.png`;
+      if (docPath.endsWith('.md')) {
+        derivedImagePath = buildNoteOgImagePath(docPath);
+      }
     }
   }
 

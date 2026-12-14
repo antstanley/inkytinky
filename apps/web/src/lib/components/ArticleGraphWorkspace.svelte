@@ -262,15 +262,14 @@
   let shortHash = $derived(loaded !== null ? loaded.verification.computed_hash.slice(0, 19) : '');
   let mascotSeed = $derived(resolveNoteMascotSeed(loaded?.path ?? corpusPath));
   let ogImagePath = $derived.by(() => {
-    const target = loaded?.path ?? corpusPath;
-    if (target.length === 0) {
+    if (loaded === null) {
       return undefined;
     }
-    const hashVersion = loaded?.verification.computed_hash.replace(/^blake3:/, '').slice(0, 10);
-    return buildNoteOgImagePath(target, hashVersion);
+    const hashVersion = loaded.verification.computed_hash.replace(/^blake3:/, '').slice(0, 10);
+    return buildNoteOgImagePath(loaded.path, hashVersion);
   });
   let ogImageAlt = $derived.by(() => {
-    if (displayTitle.length === 0) {
+    if (loaded === null || displayTitle.length === 0) {
       return undefined;
     }
     const mascot = pickDiverseMascotMeta(mascotSeed);

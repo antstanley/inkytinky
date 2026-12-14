@@ -47,7 +47,11 @@
   let docLoading = $state(false);
 
   let detail = $derived(
-    polledDetail !== null && polledSlug === slug ? polledDetail : data.detail,
+    polledDetail !== null && polledSlug === slug
+      ? polledDetail
+      : data.detail !== null && data.detail.project.slug === slug
+        ? data.detail
+        : null,
   );
   let errorMessage = $derived(clientErrorMessage ?? data.initialError);
   let activeCorpusPath = $derived(detail?.project.corpus_path);
@@ -208,29 +212,26 @@
     detail ? formatProjectOgDescription(detail.project) : data.ogDescription,
   );
   let ogImagePath = $derived.by(() => {
-    if (slug.length === 0) {
+    if (detail === null) {
       return undefined;
     }
-    const version = detail
-      ? computeOgVersionToken([
-          detail.project.status,
-          detail.project.updated_at,
-          detail.project.display_name,
-          detail.project.summary,
-          detail.project.primary_language,
-          detail.project.license,
-          detail.project.architectures.join(','),
-        ])
-      : undefined;
-    return buildProjectOgImagePath(slug, version);
+    const version = computeOgVersionToken([
+      detail.project.status,
+      detail.project.updated_at,
+      detail.project.display_name,
+      detail.project.summary,
+      detail.project.primary_language,
+      detail.project.license,
+      detail.project.architectures.join(','),
+    ]);
+    return buildProjectOgImagePath(detail.project.slug, version);
   });
   let ogImageAlt = $derived.by(() => {
-    const label = detail?.project.display_name ?? slug;
-    if (label.length === 0) {
+    if (detail === null) {
       return undefined;
     }
-    const mascot = pickDiverseMascotMeta(slug);
-    return `${label} — inkytinky project assessment card featuring the ${mascot.name} cyberpunk ASCII mascot`;
+    const mascot = pickDiverseMascotMeta(detail.project.slug);
+    return `${detail.project.display_name} — inkytinky project assessment card featuring the ${mascot.name} cyberpunk ASCII mascot`;
   });
 
   function shortSha(sha: string | undefined): string {

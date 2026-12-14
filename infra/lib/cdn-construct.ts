@@ -177,6 +177,7 @@ export class CdnConstruct extends Construct {
         corpusKeyGroup,
         ssrOgImageCachePolicy,
         staticSecurityHeadersPolicy,
+        forwardHostFunction,
       ),
     });
 
@@ -240,7 +241,19 @@ function buildAdditionalBehaviors(
   corpusKeyGroup: KeyGroup,
   ssrOgImageCachePolicy: CachePolicy,
   securityHeadersPolicy: ResponseHeadersPolicy,
+  forwardHostFunction: CloudFrontFunction | undefined,
 ): Record<string, BehaviorOptions> {
+  const ssrViewerRequestFunctions =
+    forwardHostFunction !== undefined
+      ? {
+          functionAssociations: [
+            {
+              function: forwardHostFunction,
+              eventType: FunctionEventType.VIEWER_REQUEST,
+            },
+          ],
+        }
+      : {};
   return {
     '/_app/immutable/*': {
       origin: webAssetsOrigin,
@@ -263,6 +276,7 @@ function buildAdditionalBehaviors(
       cachePolicy: ssrOgImageCachePolicy,
       originRequestPolicy: OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
       responseHeadersPolicy: securityHeadersPolicy,
+      ...ssrViewerRequestFunctions,
     },
     '/og/doc/*': {
       origin: webSsrOrigin,
@@ -271,6 +285,7 @@ function buildAdditionalBehaviors(
       cachePolicy: ssrOgImageCachePolicy,
       originRequestPolicy: OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
       responseHeadersPolicy: securityHeadersPolicy,
+      ...ssrViewerRequestFunctions,
     },
     '/og/*': {
       origin: webAssetsOrigin,

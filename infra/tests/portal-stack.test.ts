@@ -131,10 +131,18 @@ describe('PortalStack CDK topology and security boundaries', () => {
           Match.objectLike({
             PathPattern: '/og/projects/*',
             ViewerProtocolPolicy: 'redirect-to-https',
+            AllowedMethods: ['GET', 'HEAD'],
+            CachePolicyId: { Ref: Match.stringLikeRegexp('^CdnSsrOgImageCachePolicy') },
+            OriginRequestPolicyId: 'b689b0a8-53d0-40ab-baf2-68738e2966ac',
+            FunctionAssociations: [Match.objectLike({ EventType: 'viewer-request' })],
           }),
           Match.objectLike({
             PathPattern: '/og/doc/*',
             ViewerProtocolPolicy: 'redirect-to-https',
+            AllowedMethods: ['GET', 'HEAD'],
+            CachePolicyId: { Ref: Match.stringLikeRegexp('^CdnSsrOgImageCachePolicy') },
+            OriginRequestPolicyId: 'b689b0a8-53d0-40ab-baf2-68738e2966ac',
+            FunctionAssociations: [Match.objectLike({ EventType: 'viewer-request' })],
           }),
           Match.objectLike({
             PathPattern: '/og/*',
