@@ -21,22 +21,48 @@
   import type { ProjectDetailResponse } from '#lib/schemas.ts';
   import { searchClient } from '#lib/search/client.svelte.ts';
   import { encodeCorpusRoutePath } from '#lib/search/helpers.ts';
+  import { formatProjectOgDescription } from '#lib/seo/og.ts';
+  import type { PageProps } from './$types';
+
+  let { data }: PageProps = $props();
 
   let slug = $derived(page.params.slug ?? '');
 
   const PROJECT_POLL_FAILURES_MAX = 6;
 
-  let detail = $state<ProjectDetailResponse | null>(null);
-  let loading = $state(true);
-  let errorMessage = $state<string | null>(null);
+  let polledDetail = $state<ProjectDetailResponse | null>(null);
+  let polledSlug = $state<string | null>(null);
+  let clientErrorMessage = $state<string | null>(null);
   let pollErrorMessage = $state<string | null>(null);
+  let loading = $state(false);
 
-  let loadedDoc = $state<LoadedDocument | null>(null);
+  let hydratedDoc = $state<LoadedDocument | null>(null);
+  let hydratedDocPath = $state<string | null>(null);
+  let clientDocError = $state<string | null>(null);
   let docLoading = $state(false);
-  let docError = $state<string | null>(null);
+
+  let detail = $derived(
+    polledDetail !== null && polledSlug === slug ? polledDetail : data.detail,
+  );
+  let errorMessage = $derived(clientErrorMessage ?? data.initialError);
+  let activeCorpusPath = $derived(detail?.project.corpus_path);
+  let loadedDoc = $derived(
+    hydratedDoc !== null && hydratedDocPath === activeCorpusPath
+      ? hydratedDoc
+      : data.initialDoc !== null && data.initialDoc.path === activeCorpusPath
+        ? data.initialDoc
+        : null,
+  );
+  let docError = $derived(
+    loadedDoc !== null ? null : (clientDocError ?? data.initialDocError),
+  );
+  let isIndexHydrated = $derived(
+    searchClient.stage === 'meta_ready' || searchClient.stage === 'regions_ready',
+  );
 
   $effect(() => {
     const currentSlug = slug;
+    const ssrDetail = data.detail;
     if (currentSlug.length === 0) {
       return;
     }
@@ -44,10 +70,20 @@
     const controller = new AbortController();
     let timerId: ReturnType<typeof setTimeout> | null = null;
     let consecutivePollFailures = 0;
-    loading = true;
-    errorMessage = null;
+    clientErrorMessage = null;
     pollErrorMessage = null;
-    detail = null;
+
+    // If SSR already loaded a terminal project (`ready`, `rejected`, `failed`), skip initial fetch.
+    if (ssrDetail !== null && ssrDetail.project.slug === currentSlug) {
+      loading = false;
+      if (!isProjectInProgress(ssrDetail.project.status)) {
+        return () => {
+          controller.abort();
+        };
+      }
+    } else {
+      loading = true;
+    }
 
     async function fetchDetail(): Promise<void> {
       const res = await getProject(currentSlug, { signal: controller.signal });
@@ -55,8 +91,9 @@
         return;
       }
       if (res.ok) {
-        detail = res.value;
-        errorMessage = null;
+        polledDetail = res.value;
+        polledSlug = currentSlug;
+        clientErrorMessage = null;
         pollErrorMessage = null;
         consecutivePollFailures = 0;
         loading = false;
@@ -66,7 +103,9 @@
           }, PROJECT_POLL_INTERVAL_MS);
         }
       } else {
-        if (detail !== null && isProjectInProgress(detail.project.status)) {
+        const latest =
+          polledDetail !== null && polledSlug === currentSlug ? polledDetail : ssrDetail;
+        if (latest !== null && isProjectInProgress(latest.project.status)) {
           consecutivePollFailures += 1;
           pollErrorMessage = `Live status refresh failed (${res.error.message}).`;
           if (consecutivePollFailures < PROJECT_POLL_FAILURES_MAX) {
@@ -75,13 +114,19 @@
             }, PROJECT_POLL_INTERVAL_MS);
           }
         } else {
-          errorMessage = res.error.message;
+          clientErrorMessage = res.error.message;
         }
         loading = false;
       }
     }
 
-    void fetchDetail();
+    if (ssrDetail !== null && ssrDetail.project.slug === currentSlug) {
+      timerId = setTimeout(() => {
+        void fetchDetail();
+      }, PROJECT_POLL_INTERVAL_MS);
+    } else {
+      void fetchDetail();
+    }
 
     return () => {
       controller.abort();
@@ -92,21 +137,38 @@
   });
 
   $effect(() => {
-    const corpusPath = detail?.project.corpus_path;
+    const corpusPath = activeCorpusPath;
+    const indexReady = isIndexHydrated;
+    const hasSsrDoc = data.initialDoc !== null && data.initialDoc.path === corpusPath;
+
     if (corpusPath === undefined) {
-      loadedDoc = null;
-      docError = null;
+      hydratedDoc = null;
+      hydratedDocPath = null;
+      clientDocError = null;
+      docLoading = false;
+      return;
+    }
+
+    // Keep the SSR-rendered report visible until the browser search index is ready to verify BLAKE3.
+    if (hasSsrDoc && !indexReady) {
+      docLoading = false;
       return;
     }
 
     const controller = new AbortController();
-    docLoading = true;
-    docError = null;
+    if (!hasSsrDoc) {
+      docLoading = true;
+    }
+    clientDocError = null;
 
     void documentLoader
       .load(corpusPath, {
-        lookupByPath: (path) => searchClient.lookup({ by: 'path', value: path }),
-        searchMetadata: (req) => searchClient.search(req),
+        ...(indexReady
+          ? {
+              lookupByPath: (path) => searchClient.lookup({ by: 'path', value: path }),
+              searchMetadata: (req) => searchClient.search(req),
+            }
+          : {}),
         signal: controller.signal,
       })
       .then((res) => {
@@ -114,9 +176,11 @@
           return;
         }
         if (res.ok) {
-          loadedDoc = res.value;
-        } else {
-          docError = res.error.message;
+          hydratedDoc = res.value;
+          hydratedDocPath = corpusPath;
+          clientDocError = null;
+        } else if (!hasSsrDoc) {
+          clientDocError = res.error.message;
         }
         docLoading = false;
       });
@@ -127,17 +191,19 @@
   });
 
   let latestRunAssessment = $derived(assessmentFromLatestRun(detail));
+  let ogTitle = $derived(
+    detail ? `${detail.project.display_name} — Projects — inkytinky` : data.ogTitle,
+  );
+  let ogDescription = $derived(
+    detail ? formatProjectOgDescription(detail.project) : data.ogDescription,
+  );
 
   function shortSha(sha: string | undefined): string {
     return sha !== undefined ? sha.slice(0, 12) : 'pending';
   }
 </script>
 
-<OpenGraphHead
-  preset="project-detail"
-  title={detail ? `${detail.project.display_name} — Projects — inkytinky` : undefined}
-  description={detail?.project.summary}
-/>
+<OpenGraphHead preset="project-detail" title={ogTitle} description={ogDescription} />
 
 <div class="project-detail-page">
   <nav class="breadcrumb" aria-label="Breadcrumb">

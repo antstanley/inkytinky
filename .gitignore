@@ -9,6 +9,9 @@
 # Node / TypeScript / SvelteKit / CDK build outputs
 node_modules/
 apps/web/build/
+apps/web/dist-lambda/
+apps/web/dist-lambda.zip
+apps/web/dist-lambda.json
 apps/web/.svelte-kit/
 infra/cdk.out/
 .vitest/

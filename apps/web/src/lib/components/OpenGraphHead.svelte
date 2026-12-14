@@ -1,6 +1,5 @@
 <script lang="ts">
   import { page } from '$app/state';
-  import { onMount } from 'svelte';
   import {
     OG_DEFAULT_ORIGIN,
     type OgCardKey,
@@ -20,12 +19,6 @@
   }
 
   let { preset, title, description, ogType, imagePath, imageAlt }: Props = $props();
-
-  onMount(() => {
-    for (const el of document.head.querySelectorAll('meta[data-og-fallback]')) {
-      el.remove();
-    }
-  });
 
   let meta = $derived.by(() => {
     const pathname = page.url.pathname;

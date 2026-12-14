@@ -105,6 +105,8 @@ const projectAssessorImageDir = resolveParam(
   'projectAssessorImageDir',
   'PROJECT_ASSESSOR_IMAGE_DIR',
 );
+const webFunctionS3Bucket = resolveParam('webFunctionS3Bucket', 'WEB_FUNCTION_S3_BUCKET');
+const webFunctionS3Key = resolveParam('webFunctionS3Key', 'WEB_FUNCTION_S3_KEY');
 const nanusLlmSecretArn = resolveParam('nanusLlmSecretArn', 'NANUS_LLM_SECRET_ARN');
 const nanusProvider = resolveParam('nanusProvider', 'NANUS_PROVIDER');
 const nanusModel = resolveParam('nanusModel', 'NANUS_MODEL');
@@ -166,6 +168,8 @@ const config = parsePortalStackConfig({
   ...(projectVerifierLambdaCodeDir !== undefined ? { projectVerifierLambdaCodeDir } : {}),
   ...(projectWatcherLambdaCodeDir !== undefined ? { projectWatcherLambdaCodeDir } : {}),
   ...(projectAssessorImageDir !== undefined ? { projectAssessorImageDir } : {}),
+  ...(webFunctionS3Bucket !== undefined ? { webFunctionS3Bucket } : {}),
+  ...(webFunctionS3Key !== undefined ? { webFunctionS3Key } : {}),
   ...(nanusLlmSecretArn !== undefined ? { nanusLlmSecretArn } : {}),
   ...(nanusProvider !== undefined ? { nanusProvider } : {}),
   ...(nanusModel !== undefined ? { nanusModel } : {}),

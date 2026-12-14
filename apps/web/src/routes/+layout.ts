@@ -1,3 +1,3 @@
-/** Strictly client-side SPA routing matching CloudFront's default-behavior rewrite to `/index.html`. */
-export const ssr = false;
+/** Server-side rendered routes with seamless client-side hydration on AWS Lambda Web Functions. */
+export const ssr = true;
 export const prerender = false;

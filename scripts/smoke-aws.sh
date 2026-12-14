@@ -44,22 +44,32 @@ retry_curl() {
   return 1
 }
 
-echo "[1/7] Checking SPA shell GET $BASE_URL/ and deep-link /doc/$SAMPLE_PATH ..."
+echo "[1/7] Checking SSR routes GET $BASE_URL/ and GET $BASE_URL/projects ..."
 HOME_STATUS="$(wait_for_status "$BASE_URL/" "200" 12 || true)"
-DEEP_STATUS="$(wait_for_status "$BASE_URL/doc/$SAMPLE_PATH" "200" 6 || true)"
-if [[ "$HOME_STATUS" != "200" || "$DEEP_STATUS" != "200" ]]; then
-  echo "error: expected 200 for / ($HOME_STATUS) and /doc/... ($DEEP_STATUS)" >&2
+PROJECTS_STATUS="$(wait_for_status "$BASE_URL/projects" "200" 6 || true)"
+if [[ "$HOME_STATUS" != "200" || "$PROJECTS_STATUS" != "200" ]]; then
+  echo "error: expected 200 for / ($HOME_STATUS) and /projects ($PROJECTS_STATUS)" >&2
   exit 1
 fi
-echo "  OK: HTTP 200 on / and /doc/$SAMPLE_PATH"
+HOME_HTML="$(curl -fsS "$BASE_URL/")"
+if ! printf '%s' "$HOME_HTML" | grep -q 'property="og:title"'; then
+  echo "error: SSR response for / is missing Open Graph metadata" >&2
+  exit 1
+fi
+echo "  OK: HTTP 200 on / and /projects with SSR Open Graph tags"
 
-echo "[2/7] Verifying honest 404 on missing static asset /_app/nonexistent.js ..."
-MISSING_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/_app/nonexistent.js")"
-if [[ "$MISSING_STATUS" != "404" && "$MISSING_STATUS" != "403" ]]; then
-  echo "error: expected honest 404/403 for missing static asset, got $MISSING_STATUS" >&2
+echo "[2/7] Verifying honest 404 on missing static asset and missing project slug ..."
+MISSING_ASSET_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/_app/immutable/nonexistent.js")"
+if [[ "$MISSING_ASSET_STATUS" != "404" && "$MISSING_ASSET_STATUS" != "403" ]]; then
+  echo "error: expected honest 404/403 for missing static asset, got $MISSING_ASSET_STATUS" >&2
   exit 1
 fi
-echo "  OK: HTTP $MISSING_STATUS (no global 404-to-200 masking)"
+MISSING_PROJECT_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/projects/github-nonexistent-smoke-check-404")"
+if [[ "$MISSING_PROJECT_STATUS" != "404" ]]; then
+  echo "error: expected honest 404 for unknown project slug, got $MISSING_PROJECT_STATUS" >&2
+  exit 1
+fi
+echo "  OK: HTTP $MISSING_ASSET_STATUS (static asset) and HTTP $MISSING_PROJECT_STATUS (unknown project)"
 
 echo "[3/7] Checking GET $BASE_URL/api/v1/health ..."
 HEALTH_JSON="$(retry_curl "$BASE_URL/api/v1/health")"
@@ -112,15 +122,16 @@ else
 fi
 
 if [[ "$CORPUS_READY" == "true" ]]; then
-  echo "[5/7] Checking GET $BASE_URL/index/manifest.osnm ..."
+  echo "[5/7] Checking GET $BASE_URL/index/manifest.osnm and SSR /doc/$SAMPLE_PATH ..."
   MANIFEST_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/index/manifest.osnm")"
-  if [[ "$MANIFEST_STATUS" != "200" ]]; then
-    echo "error: expected 200 for /index/manifest.osnm, got $MANIFEST_STATUS" >&2
+  DOC_STATUS="$(wait_for_status "$BASE_URL/doc/$SAMPLE_PATH" "200" 6 || true)"
+  if [[ "$MANIFEST_STATUS" != "200" || "$DOC_STATUS" != "200" ]]; then
+    echo "error: expected 200 for /index/manifest.osnm ($MANIFEST_STATUS) and /doc/$SAMPLE_PATH ($DOC_STATUS)" >&2
     exit 1
   fi
-  echo "  OK: HTTP 200"
+  echo "  OK: HTTP 200 on manifest and SSR /doc/$SAMPLE_PATH"
 else
-  echo "[5/7] Skipping /index/manifest.osnm check (corpus not yet synced)."
+  echo "[5/7] Skipping /index/manifest.osnm and /doc/$SAMPLE_PATH check (corpus not yet synced)."
 fi
 
 echo "[6/7] Verifying unsigned GET $BASE_URL/corpus/$SAMPLE_PATH is denied (HTTP 403) ..."

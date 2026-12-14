@@ -30,9 +30,19 @@
     research: 'CORPUS',
   };
 
-  let matrix = $state<ProjectMatrixResponse | null>(null);
-  let loading = $state(true);
-  let errorMessage = $state<string | null>(null);
+  interface Props {
+    initialMatrix?: ProjectMatrixResponse | null;
+    initialMatrixArch?: ProjectArchitecture | null;
+    initialMatrixError?: string | null;
+  }
+
+  let { initialMatrix = null, initialMatrixArch = null, initialMatrixError = null }: Props =
+    $props();
+
+  let clientMatrix = $state<ProjectMatrixResponse | null>(null);
+  let clientMatrixArch = $state<ProjectArchitecture | null | undefined>(undefined);
+  let clientError = $state<string | null>(null);
+  let loading = $state(false);
   let activeCategory = $state<CategoryFilter>('all');
 
   let selectedArch = $derived.by((): ProjectArchitecture | null => {
@@ -44,20 +54,44 @@
     return parsed.success ? parsed.output : null;
   });
 
+  let matrix = $derived(
+    clientMatrix !== null && clientMatrixArch === selectedArch
+      ? clientMatrix
+      : selectedArch === initialMatrixArch
+        ? initialMatrix
+        : clientMatrix,
+  );
+  let errorMessage = $derived(
+    clientError !== null
+      ? clientError
+      : selectedArch === initialMatrixArch
+        ? initialMatrixError
+        : null,
+  );
+
   $effect(() => {
-    const archFilter = selectedArch !== null ? [selectedArch] : [];
+    const targetArch = selectedArch;
+    // Skip redundant initial fetch when SSR already provided data for the active architecture filter.
+    if (targetArch === initialMatrixArch && (initialMatrix !== null || initialMatrixError !== null)) {
+      loading = false;
+      return;
+    }
+
+    const archFilter = targetArch !== null ? [targetArch] : [];
     const controller = new AbortController();
     loading = true;
-    errorMessage = null;
+    clientError = null;
 
     void getProjectMatrix(archFilter, { signal: controller.signal }).then((res) => {
       if (controller.signal.aborted) {
         return;
       }
       if (res.ok) {
-        matrix = res.value;
+        clientMatrix = res.value;
+        clientMatrixArch = targetArch;
+        clientError = null;
       } else {
-        errorMessage = res.error.message;
+        clientError = res.error.message;
       }
       loading = false;
     });

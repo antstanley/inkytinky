@@ -75,10 +75,14 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build SvelteKit 3 static SPA
+      - name: Build & package SvelteKit 3 SSR Lambda Web Function
         run: |
           pnpm --filter web exec svelte-kit sync
           pnpm --filter web build
+          pnpm --filter web package:lambda
+          test -f apps/web/dist-lambda/index.js
+          test -f apps/web/dist-lambda.zip
+          test -d apps/web/build/client/_app/immutable
 
       - name: Validate deployment secrets and environment variables
         env:
@@ -103,6 +107,42 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
+      - name: Pre-sync new immutable client assets before SSR revision rollout
+        env:
+          CDK_ENV_NAME: ${{ vars.CDK_ENV_NAME }}
+        run: |
+          EXISTING_BUCKET="$(aws cloudformation describe-stacks \
+            --stack-name "InklingPortalStack-${CDK_ENV_NAME}" \
+            --query "Stacks[0].Outputs[?OutputKey=='WebAssetsBucketName'].OutputValue | [0]" \
+            --output text 2>/dev/null || true)"
+          if [ -n "$EXISTING_BUCKET" ] && [ "$EXISTING_BUCKET" != "None" ]; then
+            echo "Additive pre-sync of immutable client assets to s3://${EXISTING_BUCKET}/ ..."
+            aws s3 sync "apps/web/build/client/_app/immutable/" "s3://${EXISTING_BUCKET}/_app/immutable/" \
+              --cache-control "public, max-age=31536000, immutable"
+            if [ -d "apps/web/build/client/fonts" ]; then
+              aws s3 sync "apps/web/build/client/fonts/" "s3://${EXISTING_BUCKET}/fonts/" \
+                --cache-control "public, max-age=31536000, immutable"
+            fi
+            if [ -d "apps/web/build/client/og" ]; then
+              aws s3 sync "apps/web/build/client/og/" "s3://${EXISTING_BUCKET}/og/" \
+                --cache-control "public, max-age=86400"
+            fi
+          else
+            echo "Initial environment deploy — WebAssetsBucket will be populated after CDK deploy."
+          fi
+
+      - name: Upload SSR Lambda Web Function zip to SSE-S3 artifacts bucket
+        id: web_artifact
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          CDK_ENV_NAME: ${{ vars.CDK_ENV_NAME }}
+        run: |
+          BUCKET="inkling-web-ssr-artifacts-${AWS_ACCOUNT_ID}-${AWS_REGION}"
+          KEY="$(./scripts/upload-web-function.sh "$BUCKET" "$CDK_ENV_NAME")"
+          echo "bucket=${BUCKET}" >> "$GITHUB_OUTPUT"
+          echo "key=${KEY}" >> "$GITHUB_OUTPUT"
+
       - name: Deploy AWS CDK PortalStack
         env:
           AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
@@ -119,6 +159,8 @@ jobs:
           PROJECT_VERIFIER_LAMBDA_CODE_DIR: ../target/lambda/project-verifier-lambda
           PROJECT_WATCHER_LAMBDA_CODE_DIR: ../target/lambda/project-watcher-lambda
           PROJECT_ASSESSOR_IMAGE_DIR: ..
+          WEB_FUNCTION_S3_BUCKET: ${{ steps.web_artifact.outputs.bucket }}
+          WEB_FUNCTION_S3_KEY: ${{ steps.web_artifact.outputs.key }}
           NANUS_LLM_SECRET_ARN: ${{ secrets.NANUS_LLM_SECRET_ARN }}
           NANUS_PROVIDER: ${{ vars.NANUS_PROVIDER }}
           NANUS_MODEL: ${{ vars.NANUS_MODEL }}
@@ -168,13 +210,14 @@ jobs:
           print(f"distribution_domain={stack['DistributionDomainName']}")
           print(f"distribution_id={stack['DistributionId']}")
           print(f"web_bucket={stack['WebAssetsBucketName']}")
+          print(f"web_function={stack['WebFunctionName']}")
           print(f"corpus_bucket={stack['CorpusDataBucketName']}")
           print(f"indexer_function={stack['IndexerFunctionName']}")
           if "InferenceFunctionArn" in stack:
               print(f"inference_function_arn={stack['InferenceFunctionArn']}")
           PY
 
-      - name: Publish SvelteKit 3 SPA to WebAssetsBucket & invalidate shell
+      - name: Publish SvelteKit 3 client assets to WebAssetsBucket & invalidate cache
         run: |
           ./scripts/deploy-web.sh \
             "${{ steps.cdk_outputs.outputs.web_bucket }}" \
@@ -201,6 +244,7 @@ jobs:
             echo "- **Region:** \`${AWS_REGION}\`"
             echo "- **Stack:** \`InklingPortalStack-${CDK_ENV_NAME}\`"
             echo "- **Distribution ID:** \`${{ steps.cdk_outputs.outputs.distribution_id }}\`"
+            echo "- **SSR Web Function:** \`${{ steps.cdk_outputs.outputs.web_function }}\`"
             if [ -n "${{ steps.cdk_outputs.outputs.inference_function_arn }}" ]; then
               echo "- **GPU Inference ARN:** \`${{ steps.cdk_outputs.outputs.inference_function_arn }}\`"
             fi

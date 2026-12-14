@@ -1,5 +1,3 @@
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { Duration, Fn, Stack } from 'aws-cdk-lib';
 import type { HttpApi } from 'aws-cdk-lib/aws-apigatewayv2';
 import { Certificate, CertificateValidation } from 'aws-cdk-lib/aws-certificatemanager';
@@ -8,6 +6,7 @@ import {
   type BehaviorOptions,
   CachePolicy,
   CacheQueryStringBehavior,
+  CfnOriginAccessControl,
   Distribution,
   Function as CloudFrontFunction,
   FunctionCode,
@@ -17,6 +16,7 @@ import {
   HeadersReferrerPolicy,
   HttpVersion,
   KeyGroup,
+  OriginProtocolPolicy,
   OriginRequestPolicy,
   PublicKey,
   ResponseHeadersPolicy,
@@ -33,20 +33,21 @@ import { Construct } from 'constructs';
 
 import type { PortalStackConfig } from './config.js';
 
-const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
-const SPA_REWRITE_PATH = join(MODULE_DIR, 'spa-rewrite.js');
-
 /** Props for [`CdnConstruct`]. */
 export interface CdnConstructProps {
   readonly config: PortalStackConfig;
   readonly webAssetsBucket: Bucket;
   readonly corpusDataBucket: Bucket;
   readonly httpApi: HttpApi;
+  readonly webFunctionEndpointDomainName: string;
 }
 
 /**
- * Provisions the single Amazon CloudFront distribution unifying `/*` (SPA), `/index/manifest.osnm`,
- * `/index/*.osns`, `/corpus/*` (Trusted Key Group), and `/api/*` (API Gateway HTTP API v2).
+ * Provisions the single Amazon CloudFront distribution unifying:
+ * - `/*` -> AWS Lambda Web Function (SvelteKit 3 SSR + client hydration) via SigV4 Lambda OAC
+ * - `/_app/immutable/*`, `/fonts/*`, `/og/*`, `/service-worker.js` -> S3 `WebAssetsBucket` (OAC)
+ * - `/api/*` -> API Gateway HTTP API v2 (`X-Origin-Verify` -> Rust `api-lambda`)
+ * - `/index/manifest.osnm`, `/index/*.osns`, `/corpus/*` (Trusted Key Group) -> S3 `CorpusDataBucket`
  */
 export class CdnConstruct extends Construct {
   /** Single unified CloudFront distribution for all portal traffic. */
@@ -60,7 +61,8 @@ export class CdnConstruct extends Construct {
 
   constructor(scope: Construct, id: string, props: CdnConstructProps) {
     super(scope, id);
-    const { config, webAssetsBucket, corpusDataBucket, httpApi } = props;
+    const { config, webAssetsBucket, corpusDataBucket, httpApi, webFunctionEndpointDomainName } =
+      props;
 
     const publicKey = new PublicKey(this, 'CorpusSigningPublicKey', {
       encodedKey: config.signingPublicKeyPem,
@@ -73,14 +75,25 @@ export class CdnConstruct extends Construct {
       comment: `Restricts /corpus/* viewer access to api-lambda signed URLs (${config.envName})`,
     });
 
-    const spaRewriteFunction = new CloudFrontFunction(this, 'SpaRewriteFunction', {
-      code: FunctionCode.fromFile({ filePath: SPA_REWRITE_PATH }),
-      runtime: FunctionRuntime.JS_2_0,
-      comment: 'Rewrites SPA routes and /doc/* to /index.html on default behavior only',
+    const webFunctionOac = new CfnOriginAccessControl(this, 'WebFunctionOac', {
+      originAccessControlConfig: {
+        name: `inkling-web-ssr-oac-${config.envName}`,
+        description: `SigV4 OAC for Inkling SSR Lambda Web Function (${config.envName})`,
+        originAccessControlOriginType: 'lambda',
+        signingBehavior: 'always-amz-auth',
+        signingProtocol: 'sigv4',
+      },
     });
 
-    const securityHeadersPolicy = createSecurityHeadersPolicy(this, config.envName);
-    const webOrigin = S3BucketOrigin.withOriginAccessControl(asCdkBucketRef(webAssetsBucket));
+    const ssrSecurityHeadersPolicy = createSsrSecurityHeadersPolicy(this, config.envName);
+    const staticSecurityHeadersPolicy = createStaticSecurityHeadersPolicy(this, config.envName);
+    const ssrCachePolicy = createSsrCachePolicy(this, config.envName);
+
+    const webSsrOrigin = new HttpOrigin(webFunctionEndpointDomainName, {
+      protocolPolicy: OriginProtocolPolicy.HTTPS_ONLY,
+      originAccessControlId: webFunctionOac.attrId,
+    });
+    const webAssetsOrigin = S3BucketOrigin.withOriginAccessControl(asCdkBucketRef(webAssetsBucket));
     const corpusOrigin = S3BucketOrigin.withOriginAccessControl(asCdkBucketRef(corpusDataBucket));
     const apiDomain = Fn.select(2, Fn.split('/', httpApi.apiEndpoint));
     const apiOrigin = new HttpOrigin(apiDomain, {
@@ -105,12 +118,30 @@ export class CdnConstruct extends Construct {
           })
         : undefined;
 
-    // Zero distribution-wide `errorResponses`: honest 403/404 preserved for /api, /index, /corpus.
+    // When a custom domain is configured (`staging`/`prod`), the Lambda Web Function pins
+    // `ORIGIN=https://<domainName>` directly so zero CloudFront Functions are needed.
+    // For bare `*.cloudfront.net` dev stacks without a custom domain, CloudFront SigV4 OAC
+    // rewrites `Host` to `*.lambda-web.<region>.on.aws`, so forward the viewer `Host` in
+    // `x-forwarded-host` for SvelteKit's `HOST_HEADER` origin resolution.
+    const forwardHostFunction =
+      config.domainName === undefined
+        ? new CloudFrontFunction(this, 'ForwardViewerHostFunction', {
+            functionName: `inkling-forward-host-${config.envName}`,
+            runtime: FunctionRuntime.JS_2_0,
+            code: FunctionCode.fromInline(
+              "function handler(e){var r=e.request;if(r.headers.host&&r.headers.host.value){r.headers['x-forwarded-host']={value:r.headers.host.value};}return r;}",
+            ),
+            comment:
+              'Forwards public CloudFront Host in x-forwarded-host when no custom domain ORIGIN is configured',
+          })
+        : undefined;
+
+    // Zero distribution-wide `errorResponses` and zero `defaultRootObject`:
+    // SSR routes (including `/`) hit the Lambda Web Function directly and preserve honest 403/404s.
     this.distribution = new Distribution(this, 'PortalDistribution', {
       comment: `Inkling Research Portal single distribution (${config.envName})`,
       httpVersion: HttpVersion.HTTP2_AND_3,
       minimumProtocolVersion: SecurityPolicyProtocol.TLS_V1_2_2021,
-      defaultRootObject: 'index.html',
       ...(config.domainName !== undefined && certificate !== undefined
         ? {
             domainNames: [config.domainName],
@@ -118,25 +149,31 @@ export class CdnConstruct extends Construct {
           }
         : {}),
       defaultBehavior: {
-        origin: webOrigin,
+        origin: webSsrOrigin,
         viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-        allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
-        cachePolicy: CachePolicy.CACHING_OPTIMIZED,
-        responseHeadersPolicy: securityHeadersPolicy,
-        functionAssociations: [
-          {
-            eventType: FunctionEventType.VIEWER_REQUEST,
-            function: spaRewriteFunction,
-          },
-        ],
+        allowedMethods: AllowedMethods.ALLOW_GET_HEAD_OPTIONS,
+        cachePolicy: ssrCachePolicy,
+        originRequestPolicy: OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+        responseHeadersPolicy: ssrSecurityHeadersPolicy,
+        ...(forwardHostFunction !== undefined
+          ? {
+              functionAssociations: [
+                {
+                  function: forwardHostFunction,
+                  eventType: FunctionEventType.VIEWER_REQUEST,
+                },
+              ],
+            }
+          : {}),
       },
       additionalBehaviors: buildAdditionalBehaviors(
         this,
         config.envName,
+        webAssetsOrigin,
         apiOrigin,
         corpusOrigin,
         corpusKeyGroup,
-        securityHeadersPolicy,
+        staticSecurityHeadersPolicy,
       ),
     });
 
@@ -193,12 +230,41 @@ function denyCloudFrontIndexState(corpusDataBucket: Bucket): void {
 function buildAdditionalBehaviors(
   scope: Construct,
   envName: string,
+  webAssetsOrigin: IOrigin,
   apiOrigin: IOrigin,
   corpusOrigin: IOrigin,
   corpusKeyGroup: KeyGroup,
   securityHeadersPolicy: ResponseHeadersPolicy,
 ): Record<string, BehaviorOptions> {
   return {
+    '/_app/immutable/*': {
+      origin: webAssetsOrigin,
+      viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+      allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
+      cachePolicy: CachePolicy.CACHING_OPTIMIZED,
+      responseHeadersPolicy: securityHeadersPolicy,
+    },
+    '/fonts/*': {
+      origin: webAssetsOrigin,
+      viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+      allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
+      cachePolicy: CachePolicy.CACHING_OPTIMIZED,
+      responseHeadersPolicy: securityHeadersPolicy,
+    },
+    '/og/*': {
+      origin: webAssetsOrigin,
+      viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+      allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
+      cachePolicy: CachePolicy.CACHING_OPTIMIZED,
+      responseHeadersPolicy: securityHeadersPolicy,
+    },
+    '/service-worker.js': {
+      origin: webAssetsOrigin,
+      viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+      allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
+      cachePolicy: CachePolicy.CACHING_DISABLED,
+      responseHeadersPolicy: securityHeadersPolicy,
+    },
     '/api/*': {
       origin: apiOrigin,
       viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
@@ -236,7 +302,53 @@ function asCdkBucketRef(bucket: Bucket): IBucket {
   return bucket as unknown as IBucket;
 }
 
-function createSecurityHeadersPolicy(scope: Construct, envName: string): ResponseHeadersPolicy {
+const STRICT_FALLBACK_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "worker-src 'self'",
+  "connect-src 'self'",
+  "img-src 'self' data:",
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+/**
+ * Security headers policy for SSR responses: preserves SvelteKit's per-response hash-locked
+ * `Content-Security-Policy` header (`override: false`) while enforcing HSTS, nosniff, and DENY.
+ */
+function createSsrSecurityHeadersPolicy(scope: Construct, envName: string): ResponseHeadersPolicy {
+  return new ResponseHeadersPolicy(scope, 'SsrSecurityHeadersPolicy', {
+    responseHeadersPolicyName: `inkling-portal-ssr-headers-${envName}`,
+    securityHeadersBehavior: {
+      strictTransportSecurity: {
+        accessControlMaxAge: Duration.seconds(63_072_000),
+        includeSubdomains: true,
+        override: true,
+      },
+      contentTypeOptions: { override: true },
+      referrerPolicy: {
+        referrerPolicy: HeadersReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN,
+        override: true,
+      },
+      frameOptions: {
+        frameOption: HeadersFrameOption.DENY,
+        override: true,
+      },
+      contentSecurityPolicy: {
+        contentSecurityPolicy: STRICT_FALLBACK_CSP,
+        override: false,
+      },
+    },
+  });
+}
+
+function createStaticSecurityHeadersPolicy(
+  scope: Construct,
+  envName: string,
+): ResponseHeadersPolicy {
   return new ResponseHeadersPolicy(scope, 'SecurityHeadersPolicy', {
     responseHeadersPolicyName: `inkling-portal-security-headers-${envName}`,
     securityHeadersBehavior: {
@@ -255,27 +367,23 @@ function createSecurityHeadersPolicy(scope: Construct, envName: string): Respons
         override: true,
       },
       contentSecurityPolicy: {
-        // SvelteKit 3 static fallback `index.html` embeds a strict `<meta>` CSP locking inline
-        // scripts exclusively to its build-time SHA-256 bootstrap hash; browsers enforce the
-        // intersection of HTTP header + `<meta>`, so keeping `'unsafe-inline'` here lets the
-        // hashed SvelteKit bootstrap boot without redeploying CloudFront on every SPA build
-        // while still blocking all arbitrary inline scripts via `<meta>` and enforcing
-        // `frame-ancestors 'none'` and `object-src 'none'` at the HTTP layer.
-        contentSecurityPolicy: [
-          "default-src 'self'",
-          "script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'",
-          "worker-src 'self'",
-          "connect-src 'self'",
-          "img-src 'self' data:",
-          "style-src 'self' 'unsafe-inline'",
-          "font-src 'self'",
-          "object-src 'none'",
-          "base-uri 'self'",
-          "frame-ancestors 'none'",
-        ].join('; '),
+        contentSecurityPolicy: STRICT_FALLBACK_CSP,
         override: true,
       },
     },
+  });
+}
+
+function createSsrCachePolicy(scope: Construct, envName: string): CachePolicy {
+  return new CachePolicy(scope, 'SsrCachePolicy', {
+    cachePolicyName: `inkling-ssr-cache-${envName}`,
+    comment: 'Origin-driven short edge caching for SvelteKit SSR HTML and __data.json payloads',
+    minTtl: Duration.seconds(0),
+    defaultTtl: Duration.seconds(0),
+    maxTtl: Duration.seconds(300),
+    queryStringBehavior: CacheQueryStringBehavior.all(),
+    enableAcceptEncodingGzip: true,
+    enableAcceptEncodingBrotli: true,
   });
 }
 

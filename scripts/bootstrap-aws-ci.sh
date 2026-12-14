@@ -73,6 +73,66 @@ else
   echo "GitHub OIDC provider already exists."
 fi
 
+# 1b. Provision a dedicated private, versioned, SSE-S3 (`AES256`) artifacts bucket for AWS Lambda
+# Web Function `.zip` bundles. Unlike the CDK bootstrap bucket (which uses AWS-managed `aws:kms`
+# where `lambda.amazonaws.com` cannot be granted `kms:Decrypt`), an SSE-S3 bucket with an explicit
+# `lambda.amazonaws.com` bucket policy lets `AWS::Lambda::WebFunctionRevision` fetch bundles cleanly.
+WEB_ARTIFACTS_BUCKET="inkling-web-ssr-artifacts-${ACCOUNT_ID}-${AWS_REGION}"
+if ! aws "${AWS_ARGS[@]}" s3api head-bucket --bucket "$WEB_ARTIFACTS_BUCKET" >/dev/null 2>&1; then
+  echo "Creating SSE-S3 Lambda Web Function artifacts bucket s3://${WEB_ARTIFACTS_BUCKET} ..."
+  if [[ "$AWS_REGION" == "us-east-1" ]]; then
+    aws "${AWS_ARGS[@]}" s3api create-bucket --bucket "$WEB_ARTIFACTS_BUCKET" >/dev/null
+  else
+    aws "${AWS_ARGS[@]}" s3api create-bucket \
+      --bucket "$WEB_ARTIFACTS_BUCKET" \
+      --create-bucket-configuration "LocationConstraint=${AWS_REGION}" >/dev/null
+  fi
+fi
+aws "${AWS_ARGS[@]}" s3api put-public-access-block \
+  --bucket "$WEB_ARTIFACTS_BUCKET" \
+  --public-access-block-configuration \
+    "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true" >/dev/null
+aws "${AWS_ARGS[@]}" s3api put-bucket-versioning \
+  --bucket "$WEB_ARTIFACTS_BUCKET" \
+  --versioning-configuration Status=Enabled >/dev/null
+aws "${AWS_ARGS[@]}" s3api put-bucket-encryption \
+  --bucket "$WEB_ARTIFACTS_BUCKET" \
+  --server-side-encryption-configuration \
+    '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}' >/dev/null
+aws "${AWS_ARGS[@]}" s3api put-bucket-lifecycle-configuration \
+  --bucket "$WEB_ARTIFACTS_BUCKET" \
+  --lifecycle-configuration \
+    '{"Rules":[{"ID":"ExpireOldSsrBundles","Status":"Enabled","Filter":{"Prefix":"web-ssr/"},"Expiration":{"Days":30},"NoncurrentVersionExpiration":{"NoncurrentDays":7}}]}' >/dev/null
+WEB_ARTIFACTS_POLICY="$(python3 - "$WEB_ARTIFACTS_BUCKET" "$ACCOUNT_ID" <<'PY'
+import json, sys
+bucket, account = sys.argv[1], sys.argv[2]
+print(json.dumps({
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "AllowSSLRequestsOnly",
+            "Effect": "Deny",
+            "Principal": "*",
+            "Action": "s3:*",
+            "Resource": [f"arn:aws:s3:::{bucket}", f"arn:aws:s3:::{bucket}/*"],
+            "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+        },
+        {
+            "Sid": "AllowLambdaWebFunctionsReadArtifacts",
+            "Effect": "Allow",
+            "Principal": {"Service": "lambda.amazonaws.com"},
+            "Action": ["s3:GetObject", "s3:GetObjectVersion"],
+            "Resource": f"arn:aws:s3:::{bucket}/*",
+            "Condition": {"StringEquals": {"aws:SourceAccount": account}},
+        },
+    ],
+}))
+PY
+)"
+aws "${AWS_ARGS[@]}" s3api put-bucket-policy \
+  --bucket "$WEB_ARTIFACTS_BUCKET" \
+  --policy "$WEB_ARTIFACTS_POLICY" >/dev/null
+
 TMP_DIR="$(mktemp -d)"
 chmod 700 "$TMP_DIR"
 cleanup() {
@@ -217,7 +277,9 @@ EOF
       ],
       "Resource": [
         "arn:aws:s3:::${s3_prefix}-*",
-        "arn:aws:s3:::${s3_prefix}-*/*"
+        "arn:aws:s3:::${s3_prefix}-*/*",
+        "arn:aws:s3:::${WEB_ARTIFACTS_BUCKET}",
+        "arn:aws:s3:::${WEB_ARTIFACTS_BUCKET}/*"
       ]
     },
     {

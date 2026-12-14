@@ -14,6 +14,9 @@
     normalizeRelationEdges,
     type NormalizedRelationEdge,
   } from '#lib/search/helpers.ts';
+  import type { PageProps } from './$types';
+
+  let { data }: PageProps = $props();
 
   type EdgeKindFilter = 'all' | 'links_to' | 'cites' | 'field_ref';
   type TargetStateFilter = 'all' | 'resolved' | 'external' | 'unresolved';
@@ -158,8 +161,8 @@
 
 <OpenGraphHead
   preset="relations"
-  title={`Relations: ${selectedItem?.title ?? corpusPath} · inkytinky`}
-  description={selectedItem?.description ?? undefined}
+  title={`Relations: ${selectedItem?.title ?? data.docTitle ?? corpusPath} · inkytinky`}
+  description={selectedItem?.description ?? data.docDescription ?? undefined}
 />
 
 <div class="relations-page">

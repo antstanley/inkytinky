@@ -14,6 +14,8 @@ const S3_UPLOAD_CONCURRENCY_DEFAULT = 16;
 const S3_UPLOAD_CONCURRENCY_MAX = 32;
 export const INDEXER_LAMBDA_MEMORY_MIB = 1_024;
 export const INDEXER_LAMBDA_TIMEOUT_SECONDS = 60;
+export const WEB_SSR_LAMBDA_TIMEOUT_SECONDS = 15;
+export const WEB_SSR_LAMBDA_MAX_CONCURRENCY = 64;
 export const SQS_VISIBILITY_TIMEOUT_SECONDS = 300;
 export const SQS_FIFO_BATCH_SIZE_MAX = 10;
 export const SQS_MAX_RECEIVE_COUNT = 5;
@@ -132,6 +134,8 @@ const PortalStackConfigSchema = v.strictObject({
   projectVerifierLambdaCodeDir: v.optional(NonEmptyStringSchema),
   projectWatcherLambdaCodeDir: v.optional(NonEmptyStringSchema),
   projectAssessorImageDir: v.optional(NonEmptyStringSchema),
+  webFunctionS3Bucket: v.optional(v.pipe(NonEmptyStringSchema, v.regex(S3_BUCKET_NAME_REGEX))),
+  webFunctionS3Key: v.optional(NonEmptyStringSchema),
   nanusLlmSecretArn: v.optional(
     v.pipe(NonEmptyStringSchema, v.regex(/^arn:aws:secretsmanager:[a-z0-9-]+:\d{12}:secret:.+$/)),
     'arn:aws:secretsmanager:us-east-1:000000000000:secret:inkling-nanus-llm-key-placeholder',
