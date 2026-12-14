@@ -1,5 +1,11 @@
 # web
 
+## 0.5.2
+
+### Patch Changes
+
+- 48fd2bb: Render all portal mascots directly on transparent backgrounds without boxes, borders, corner brackets, or top accents, and add a silhouette-following CSS dark drop-shadow.
+
 ## 0.5.1
 
 ### Patch Changes
