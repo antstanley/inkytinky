@@ -36,7 +36,7 @@
         }
       })
       .catch(() => {
-        // Keep subtle placeholder frame if dynamic chunk fails offline.
+        // Keep transparent placeholder space if dynamic chunk fails offline.
       });
     return () => {
       active = false;
@@ -45,38 +45,29 @@
 </script>
 
 {#if loaded !== null && loaded.id === targetMeta.id}
-  <div class="async-mascot variant-{variant}" style="--mascot-accent: {loaded.accentHex}">
+  <div class="async-mascot variant-{variant}">
     <MascotArt art={loaded.art} alt={loaded.alt} {variant} />
   </div>
 {:else}
-  <div
-    class="async-mascot placeholder variant-{variant}"
-    style="--mascot-accent: {targetMeta.accentHex}"
-    aria-hidden="true"
-  ></div>
+  <div class="async-mascot placeholder variant-{variant}" aria-hidden="true"></div>
 {/if}
 
 <style>
   .async-mascot {
-    display: inline-flex;
+    display: flex;
     align-items: center;
     justify-content: center;
     max-width: 100%;
+    background: transparent;
   }
 
   .async-mascot.placeholder.variant-compact {
-    width: 268px;
-    height: 256px;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    background-color: var(--surface-banner);
+    width: 256px;
+    height: 252px;
   }
 
   .async-mascot.placeholder.variant-avatar {
-    width: 96px;
-    height: 92px;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    background-color: var(--surface-banner);
+    width: 92px;
+    height: 88px;
   }
 </style>

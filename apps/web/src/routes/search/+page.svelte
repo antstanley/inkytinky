@@ -461,20 +461,20 @@
   }
 
   .mascot-card {
-    background-color: var(--surface-banner);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    overflow: hidden;
+    background: transparent;
+    border: none;
+    overflow: visible;
   }
 
   .mascot-meta {
     margin: 0;
-    padding: 12px 14px;
-    background-color: var(--surface-panel);
+    padding: 8px 4px 0;
+    background: transparent;
     font-family: var(--font-mono);
     font-size: 0.75rem;
     line-height: 1.5;
     color: var(--ink-muted);
+    text-align: center;
   }
 
   .mascot-meta code {
