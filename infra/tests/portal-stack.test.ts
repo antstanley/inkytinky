@@ -2,7 +2,6 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import vm from 'node:vm';
 import { App, FileSystem, IgnoreMode } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { describe, expect, it } from 'vite-plus/test';
@@ -13,7 +12,6 @@ import { InferenceNetworkStack } from '../lib/inference-network-stack.js';
 import { PortalStack } from '../lib/portal-stack.js';
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
-const SPA_REWRITE_JS_PATH = join(TEST_DIR, '..', 'lib', 'spa-rewrite.js');
 
 const TEST_PUBLIC_KEY_PEM = [
   '-----BEGIN PUBLIC KEY-----',
@@ -92,22 +90,52 @@ describe('PortalStack CDK topology and security boundaries', () => {
     });
   });
 
-  it('provisions one CloudFront distribution with 5 behaviors, Key Group on /corpus/*, and ZERO global CustomErrorResponses', () => {
+  it('provisions one CloudFront distribution fronting the SSR Lambda Web Function via OAC, static S3 behaviors, Key Group on /corpus/*, and ZERO global CustomErrorResponses', () => {
     template.resourceCountIs('AWS::CloudFront::Distribution', 1);
     template.resourceCountIs('AWS::CloudFront::KeyGroup', 1);
+    // Bare `dev` stacks without a custom domain forward the public CloudFront Host in x-forwarded-host.
     template.resourceCountIs('AWS::CloudFront::Function', 1);
+
+    template.hasResourceProperties('AWS::CloudFront::OriginAccessControl', {
+      OriginAccessControlConfig: {
+        Name: 'inkling-web-ssr-oac-dev',
+        OriginAccessControlOriginType: 'lambda',
+        SigningBehavior: 'always-amz-auth',
+        SigningProtocol: 'sigv4',
+      },
+    });
 
     template.hasResourceProperties('AWS::CloudFront::Distribution', {
       DistributionConfig: {
         HttpVersion: 'http2and3',
+        DefaultRootObject: Match.absent(),
         CustomErrorResponses: Match.absent(),
-        DefaultCacheBehavior: {
+        DefaultCacheBehavior: Match.objectLike({
           ViewerProtocolPolicy: 'redirect-to-https',
-          FunctionAssociations: Match.arrayWith([
-            Match.objectLike({ EventType: 'viewer-request' }),
-          ]),
-        },
+          AllowedMethods: ['GET', 'HEAD', 'OPTIONS'],
+          FunctionAssociations: [
+            Match.objectLike({
+              EventType: 'viewer-request',
+            }),
+          ],
+        }),
         CacheBehaviors: [
+          Match.objectLike({
+            PathPattern: '/_app/immutable/*',
+            ViewerProtocolPolicy: 'redirect-to-https',
+          }),
+          Match.objectLike({
+            PathPattern: '/fonts/*',
+            ViewerProtocolPolicy: 'redirect-to-https',
+          }),
+          Match.objectLike({
+            PathPattern: '/og/*',
+            ViewerProtocolPolicy: 'redirect-to-https',
+          }),
+          Match.objectLike({
+            PathPattern: '/service-worker.js',
+            ViewerProtocolPolicy: 'redirect-to-https',
+          }),
           Match.objectLike({
             PathPattern: '/api/*',
             ViewerProtocolPolicy: 'redirect-to-https',
@@ -128,6 +156,35 @@ describe('PortalStack CDK topology and security boundaries', () => {
             ]),
           }),
         ],
+      },
+    });
+
+    // SSR response headers policy keeps CSP Override=false so SvelteKit's hash-locked CSP passes through.
+    template.hasResourceProperties('AWS::CloudFront::ResponseHeadersPolicy', {
+      ResponseHeadersPolicyConfig: {
+        Name: 'inkling-portal-ssr-headers-dev',
+        SecurityHeadersConfig: Match.objectLike({
+          ContentSecurityPolicy: Match.objectLike({
+            Override: false,
+          }),
+        }),
+      },
+    });
+
+    // SSR cache policy honors origin Cache-Control (DefaultTTL=0) and forwards all query strings.
+    template.hasResourceProperties('AWS::CloudFront::CachePolicy', {
+      CachePolicyConfig: {
+        Name: 'inkling-ssr-cache-dev',
+        MinTTL: 0,
+        DefaultTTL: 0,
+        MaxTTL: 300,
+        ParametersInCacheKeyAndForwardedToOrigin: Match.objectLike({
+          QueryStringsConfig: {
+            QueryStringBehavior: 'all',
+          },
+          EnableAcceptEncodingGzip: true,
+          EnableAcceptEncodingBrotli: true,
+        }),
       },
     });
 
@@ -385,121 +442,97 @@ describe('PortalStack CDK topology and security boundaries', () => {
   });
 });
 
-describe('spa-rewrite.js CloudFront Function', () => {
-  const source = readFileSync(SPA_REWRITE_JS_PATH, 'utf8');
-  const context = vm.createContext({});
-  vm.runInContext(`${source}\nthis.__handler = handler;`, context);
-  const runRewrite = (uri: string): string => {
-    const fn = context['__handler'] as (ev: { request: { uri: string } }) => { uri: string };
-    const result = fn({ request: { uri } });
-    return result.uri;
-  };
+describe('AWS Lambda Web Function SSR topology and least-privilege IAM', () => {
+  const template = synthPortalTemplate();
 
-  it('rewrites SPA routes including /doc/**/*.md and /relations/**/*.md to /index.html', () => {
-    expect(runRewrite('/')).toBe('/index.html');
-    expect(runRewrite('/search')).toBe('/index.html');
-    expect(runRewrite('/status')).toBe('/index.html');
-    expect(runRewrite('/doc/notes/article/inkling-ikv.md')).toBe('/index.html');
-    expect(runRewrite('/graph')).toBe('/index.html');
-    expect(runRewrite('/graph/notes/article/inkling-ikv.md')).toBe('/index.html');
-    expect(runRewrite('/relations/notes/papers/mooncake.md')).toBe('/index.html');
-    expect(runRewrite('/projects')).toBe('/index.html');
-    expect(runRewrite('/projects/new')).toBe('/index.html');
-    expect(runRewrite('/projects/github-antstanley-inky-lambda')).toBe('/index.html');
-    expect(runRewrite('/projects/llama.cpp')).toBe('/index.html');
+  it('provisions WebFunction, nodejs24.x WebFunctionRevision, HomeRegion IamAuth Endpoint, and CloudFront ResourcePolicy', () => {
+    template.resourceCountIs('AWS::Lambda::WebFunction', 1);
+    template.resourceCountIs('AWS::Lambda::WebFunctionRevision', 1);
+    template.resourceCountIs('AWS::Lambda::WebFunctionEndpoint', 1);
+    template.resourceCountIs('AWS::Lambda::ResourcePolicy', 1);
+
+    template.hasResourceProperties('AWS::Lambda::WebFunction', {
+      FunctionName: 'inkling-portal-web-ssr-dev',
+    });
+
+    template.hasResourceProperties('AWS::Lambda::WebFunctionRevision', {
+      FunctionName: 'inkling-portal-web-ssr-dev',
+      BuildConfig: {
+        RuntimeConfig: {
+          Runtime: 'nodejs24.x',
+        },
+        CodeConfig: {
+          S3Object: {
+            Bucket: Match.anyValue(),
+            Key: Match.stringLikeRegexp('\\.zip$'),
+          },
+        },
+      },
+      ServiceConfig: Match.objectLike({
+        TimeoutSeconds: 15,
+        MaxConcurrencyPerEnvironment: 64,
+        EnvironmentVariables: Match.objectLike({
+          AWS_LAMBDA_NODEJS_ENTRYPOINT: 'index.js',
+          PROTOCOL_HEADER: Match.absent(),
+          HOST_HEADER: 'x-forwarded-host',
+          ORIGIN_VERIFY_SECRET_ARN:
+            'arn:aws:secretsmanager:us-east-1:123456789012:secret:origin-verify-xyz',
+        }),
+      }),
+    });
+
+    template.hasResourceProperties('AWS::Lambda::WebFunctionEndpoint', {
+      FunctionName: 'inkling-portal-web-ssr-dev',
+      EndpointName: 'portal-dev',
+      EndpointType: 'HomeRegion',
+      AuthType: 'IamAuth',
+      RevisionWeights: [
+        {
+          RevisionId: {
+            'Fn::GetAtt': [Match.stringLikeRegexp('^WebSsrWebSsrRevision'), 'RevisionId'],
+          },
+          Weight: 100,
+        },
+      ],
+    });
+
+    template.hasResourceProperties('AWS::Lambda::ResourcePolicy', {
+      ResourceArn: {
+        'Fn::GetAtt': [Match.stringLikeRegexp('^WebSsrWebSsrFunction'), 'FunctionArn'],
+      },
+      PolicyDocument: {
+        Version: '2012-10-17',
+        Statement: [
+          Match.objectLike({
+            Sid: 'AllowCloudFrontOacInvoke',
+            Effect: 'Allow',
+            Principal: { Service: 'cloudfront.amazonaws.com' },
+            Action: 'lambda:InvokeWebFunctionEndpoint',
+            Resource: {
+              'Fn::GetAtt': [Match.stringLikeRegexp('^WebSsrWebSsrEndpoint'), 'EndpointArn'],
+            },
+            Condition: {
+              StringEquals: {
+                'AWS:SourceArn': Match.anyValue(),
+              },
+            },
+          }),
+        ],
+      },
+    });
   });
 
-  it('passes static assets, fonts, OG PNGs, and SvelteKit chunks through unchanged for honest 404s', () => {
-    expect(runRewrite('/_app/immutable/entry/app.js')).toBe('/_app/immutable/entry/app.js');
-    expect(runRewrite('/_app/immutable/assets/okf_search_wasm_bg.wasm')).toBe(
-      '/_app/immutable/assets/okf_search_wasm_bg.wasm',
-    );
-    expect(runRewrite('/fonts/NordwandMono-Medium.woff2')).toBe('/fonts/NordwandMono-Medium.woff2');
-    expect(runRewrite('/og/home.png')).toBe('/og/home.png');
-    expect(runRewrite('/og/search.png')).toBe('/og/search.png');
-    expect(runRewrite('/sw.js')).toBe('/sw.js');
-    expect(runRewrite('/favicon.ico')).toBe('/favicon.ico');
-    expect(runRewrite('/does-not-exist.js')).toBe('/does-not-exist.js');
-  });
-
-  it('stays under CloudFront Functions 10 KiB limit and serves per-page Open Graph HTML to link crawlers', () => {
-    expect(Buffer.byteLength(source, 'utf8')).toBeLessThan(10_240);
-
-    const fn = context['__handler'] as (ev: {
-      request: {
-        uri: string;
-        headers?: Record<string, { value: string }>;
-        querystring?: Record<string, { value: string }>;
-      };
-    }) => {
-      statusCode?: number;
-      headers?: Record<string, { value: string }>;
-      body?: string;
-      uri?: string;
-    };
-
-    const projectRes = fn({
-      request: {
-        uri: '/projects/github-eriskii-erisinky',
-        headers: {
-          host: { value: 'staging.inkytinky.dev' },
-          'user-agent': { value: 'Twitterbot/1.0' },
-        },
-      },
-    });
-    expect(projectRes.statusCode).toBe(200);
-    expect(projectRes.headers?.['content-type']?.value).toBe('text/html; charset=utf-8');
-    expect(projectRes.body).toContain(
-      'property="og:image" content="https://staging.inkytinky.dev/og/project-detail.png"',
-    );
-    expect(projectRes.body).toContain(
-      'property="og:title" content="eriskii/erisinky — Projects — inkytinky"',
-    );
-    expect(projectRes.body).toContain(
-      'property="og:url" content="https://staging.inkytinky.dev/projects/github-eriskii-erisinky"',
-    );
-    expect(projectRes.body).toContain('name="twitter:card" content="summary_large_image"');
-
-    const docRes = fn({
-      request: {
-        uri: '/doc/notes/article/inkling-ikv.md',
-        headers: {
-          host: { value: 'inkytinky.dev' },
-          'user-agent': { value: 'Slackbot-LinkExpanding 1.0' },
-        },
-      },
-    });
-    expect(docRes.statusCode).toBe(200);
-    expect(docRes.body).toContain('property="og:image" content="https://inkytinky.dev/og/doc.png"');
-    expect(docRes.body).toContain('property="og:title" content="Inkling Ikv · inkytinky"');
-
-    const queryPreview = fn({
-      request: {
-        uri: '/status',
-        headers: {
-          host: { value: 'evil.example/bad' },
-          'user-agent': { value: 'Mozilla/5.0' },
-        },
-        querystring: { og: { value: '1' } },
-      },
-    });
-    expect(queryPreview.statusCode).toBe(200);
-    expect(queryPreview.body).toContain(
-      'property="og:image" content="https://inkytinky.dev/og/status.png"',
-    );
-
-    const xssSlug = fn({
-      request: {
-        uri: '/projects/%22%3E%3Cscript%3Ealert(1)%3C/script%3E',
-        headers: {
-          host: { value: 'inkytinky.dev' },
-          'user-agent': { value: 'Discordbot/2.0' },
-        },
-      },
-    });
-    expect(xssSlug.statusCode).toBe(200);
-    expect(xssSlug.body).not.toContain('<script>');
-    expect(xssSlug.body).toContain('&lt;script&gt;');
+  it('restricts WebSsrExecutionRole to origin-verify Secrets Manager read only', () => {
+    const policies = template.findResources('AWS::IAM::Policy');
+    const webSsrEntry = Object.entries(policies).find(([id]) => id.includes('WebSsrExecutionRole'));
+    expect(webSsrEntry).toBeDefined();
+    const policyJson = JSON.stringify(webSsrEntry?.[1]);
+    expect(policyJson).toContain('secretsmanager:GetSecretValue');
+    expect(policyJson).toContain('origin-verify-xyz');
+    expect(policyJson).not.toContain('signing-key-abc');
+    expect(policyJson).not.toContain('s3:');
+    expect(policyJson).not.toContain('dynamodb:');
+    expect(policyJson).not.toContain('sqs:');
   });
 });
 
@@ -536,6 +569,18 @@ describe('parsePortalStackConfig validation bounds', () => {
     // Partial or mismatched custom domain configurations must be rejected.
     expect(() =>
       parsePortalStackConfig({ ...validInput, domainName: 'staging.example.dev' }),
+    ).toThrow();
+    expect(() =>
+      parsePortalStackConfig({
+        ...validInput,
+        webFunctionS3Bucket: 'inkling-web-ssr-artifacts-123456789012-us-east-1',
+      }),
+    ).toThrow();
+    expect(() =>
+      parsePortalStackConfig({
+        ...validInput,
+        webFunctionS3Key: 'web-ssr/dev/web-ssr-0123456789abcdef.zip',
+      }),
     ).toThrow();
     expect(() =>
       parsePortalStackConfig({
@@ -615,11 +660,23 @@ describe('PortalStack custom domain, ACM certificate, and Route 53 aliases', () 
         }),
       },
     });
+    t.hasResourceProperties('AWS::Lambda::WebFunctionRevision', {
+      ServiceConfig: Match.objectLike({
+        EnvironmentVariables: Match.objectLike({
+          ORIGIN: 'https://staging.example.dev',
+          PROTOCOL_HEADER: Match.absent(),
+          HOST_HEADER: Match.absent(),
+        }),
+      }),
+    });
+    // Custom-domain stacks pin ORIGIN directly and need zero CloudFront Functions.
+    t.resourceCountIs('AWS::CloudFront::Function', 0);
     t.hasOutput('PublicUrl', { Value: 'https://staging.example.dev' });
   });
 
   it('provisions apex A/AAAA records and same-origin signing domain for prod root domain', () => {
     const t = synthCustomDomain('prod', 'example.dev');
+    t.resourceCountIs('AWS::CloudFront::Function', 0);
     t.hasResourceProperties('AWS::Route53::RecordSet', {
       Name: 'example.dev.',
       Type: 'A',
@@ -638,6 +695,15 @@ describe('PortalStack custom domain, ACM certificate, and Route 53 aliases', () 
           CLOUDFRONT_DOMAIN: 'example.dev',
         }),
       },
+    });
+    t.hasResourceProperties('AWS::Lambda::WebFunctionRevision', {
+      ServiceConfig: Match.objectLike({
+        EnvironmentVariables: Match.objectLike({
+          ORIGIN: 'https://example.dev',
+          PROTOCOL_HEADER: Match.absent(),
+          HOST_HEADER: Match.absent(),
+        }),
+      }),
     });
     t.hasOutput('PublicUrl', { Value: 'https://example.dev' });
   });

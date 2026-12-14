@@ -10,13 +10,14 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo nextest run --workspace
 cargo test --doc --workspace
 
-echo "=== [2/3] Web SPA checks, tests, and static build ==="
+echo "=== [2/3] Web SSR checks, tests, build, and Lambda Web Function package ==="
 pnpm --filter web exec svelte-kit sync
 pnpm --filter web check
 pnpm --filter web typecheck
 pnpm --filter web knip
 pnpm --filter web test
 pnpm --filter web build
+pnpm --filter web package:lambda
 
 echo "=== [3/3] AWS CDK infra checks, tests, and synth ==="
 pnpm --filter infra check

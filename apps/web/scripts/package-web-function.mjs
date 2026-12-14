@@ -1,0 +1,276 @@
+#!/usr/bin/env node
+/**
+ * Assembles a self-contained AWS Lambda Web Function deployment directory at `apps/web/dist-lambda`.
+ *
+ * Output layout (packaged into a zip by CDK `s3-assets.Asset`):
+ *   dist-lambda/
+ *     index.js        <- Native HTTP server binding `AWS_LAMBDA_HTTP_ENDPOINT` -> SvelteKit `handler`
+ *     package.json    <- `{ "type": "module" }`
+ *     build/          <- `@sveltejs/adapter-node` SSR server + client manifest
+ *     node_modules/   <- Production-only, dereferenced runtime dependencies (100% offline copy)
+ */
+
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+const WEB_DIR = resolve(SCRIPT_DIR, '..');
+const BUILD_DIR = join(WEB_DIR, 'build');
+const OUT_DIR = join(WEB_DIR, 'dist-lambda');
+const ZIP_PATH = join(WEB_DIR, 'dist-lambda.zip');
+const META_PATH = join(WEB_DIR, 'dist-lambda.json');
+const SKIP_RUNTIME_PACKAGES = new Set(['okf-search-wasm', 'svelte', 'sanitize-html']);
+
+if (!existsSync(join(BUILD_DIR, 'handler.js'))) {
+  console.error(`error: SvelteKit adapter-node build not found at ${BUILD_DIR}/handler.js`);
+  console.error('Run `pnpm --filter web build` first.');
+  process.exit(1);
+}
+
+const LAMBDA_SERVER_INDEX_JS = `import http from 'node:http';
+import process from 'node:process';
+import { handler } from './build/handler.js';
+
+function parseListenTarget() {
+  const rawEndpoint = process.env.AWS_LAMBDA_HTTP_ENDPOINT?.trim();
+  if (rawEndpoint && rawEndpoint.length > 0) {
+    const normalized = rawEndpoint.replace(/^https?:\\/\\//i, '').replace(/\\/+$/, '');
+    const lastColon = normalized.lastIndexOf(':');
+    if (lastColon > 0) {
+      const host = normalized.slice(0, lastColon).replace(/^\\[|\\]$/g, '');
+      const portRaw = normalized.slice(lastColon + 1);
+      if (/^\\d+$/.test(portRaw)) {
+        const port = Number.parseInt(portRaw, 10);
+        if (host.length > 0 && port > 0 && port <= 65535) {
+          return { host, port };
+        }
+      }
+    }
+    throw new Error(\`Invalid AWS_LAMBDA_HTTP_ENDPOINT: \${rawEndpoint}\`);
+  }
+
+  const host = process.env.HOST?.trim() || '127.0.0.1';
+  const portRaw = process.env.PORT?.trim() || '3000';
+  const port = /^\\d+$/.test(portRaw) ? Number.parseInt(portRaw, 10) : NaN;
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    throw new Error(\`Invalid PORT: \${portRaw}\`);
+  }
+  return { host, port };
+}
+
+const { host, port } = parseListenTarget();
+
+const server = http.createServer((req, res) => {
+  handler(req, res, () => {
+    res.statusCode = 404;
+    res.end('Not Found');
+  });
+});
+
+// Keep idle connections aligned with CloudFront / Lambda Web Function frontends.
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 66_000;
+
+server.listen(port, host, () => {
+  console.log(\`inkytinky SSR server listening on http://\${host}:\${port}\`);
+});
+
+let shuttingDown = false;
+function shutdown() {
+  if (shuttingDown) {
+    return;
+  }
+  shuttingDown = true;
+  server.closeIdleConnections?.();
+  server.close(() => {
+    process.exit(0);
+  });
+  setTimeout(() => {
+    server.closeAllConnections?.();
+    process.exit(0);
+  }, 5_000).unref();
+}
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+`;
+
+/**
+ * Resolves the installed real directory of `pkgName` starting from `fromDir` up through parent
+ * `node_modules` directories (compatible with pnpm's virtual store layout).
+ */
+function findInstalledPackageDir(pkgName, fromDir) {
+  let cursor = fromDir;
+  while (true) {
+    const candidate = join(cursor, 'node_modules', pkgName);
+    if (existsSync(join(candidate, 'package.json'))) {
+      return realpathSync(candidate);
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) {
+      return null;
+    }
+    cursor = parent;
+  }
+}
+
+/**
+ * Copies a package directory excluding nested `node_modules` (handled explicitly by the graph walk)
+ * and strips large source maps to keep the Lambda bundle compact.
+ */
+function copyPackageDir(srcDir, destDir) {
+  mkdirSync(dirname(destDir), { recursive: true });
+  cpSync(srcDir, destDir, {
+    recursive: true,
+    dereference: true,
+    filter: (srcPath) => {
+      if (srcPath === srcDir) {
+        return true;
+      }
+      const rel = srcPath.slice(srcDir.length + 1);
+      if (rel === 'node_modules' || rel.startsWith('node_modules/')) {
+        return false;
+      }
+      if (rel.endsWith('.map')) {
+        return false;
+      }
+      return true;
+    },
+  });
+}
+
+function materializeProductionNodeModules(outModulesDir) {
+  const webPkg = JSON.parse(readFileSync(join(WEB_DIR, 'package.json'), 'utf8'));
+  const rootDeps = Object.keys(webPkg.dependencies ?? {}).filter(
+    (name) => !SKIP_RUNTIME_PACKAGES.has(name),
+  );
+
+  /** Map of top-level hoisted package name -> real source directory already placed there. */
+  const hoistedRealDir = new Map();
+  /** Set of `${srcRealDir}=>${destDir}` already traversed. */
+  const visited = new Set();
+  /** @type {Array<{ pkgName: string; srcDir: string; destDir: string }>} */
+  const queue = [];
+
+  for (const pkgName of rootDeps) {
+    const srcDir = findInstalledPackageDir(pkgName, WEB_DIR);
+    if (srcDir === null) {
+      throw new Error(`Missing production dependency '${pkgName}' under ${WEB_DIR}/node_modules`);
+    }
+    const destDir = join(outModulesDir, pkgName);
+    hoistedRealDir.set(pkgName, srcDir);
+    queue.push({ pkgName, srcDir, destDir });
+  }
+
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current) {
+      continue;
+    }
+    const visitKey = `${current.srcDir}=>${current.destDir}`;
+    if (visited.has(visitKey)) {
+      continue;
+    }
+    visited.add(visitKey);
+
+    copyPackageDir(current.srcDir, current.destDir);
+
+    const pkgJsonPath = join(current.srcDir, 'package.json');
+    const pkgJson = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
+    const requiredDeps = Object.keys(pkgJson.dependencies ?? {});
+    const optionalDeps = Object.keys(pkgJson.optionalDependencies ?? {});
+
+    for (const [depName, isOptional] of [
+      ...requiredDeps.map((d) => [d, false]),
+      ...optionalDeps.map((d) => [d, true]),
+    ]) {
+      const resolvedSrc = findInstalledPackageDir(depName, current.srcDir);
+      if (resolvedSrc === null) {
+        if (!isOptional) {
+          throw new Error(
+            `Unable to resolve transitive dependency '${depName}' required by '${current.pkgName}'`,
+          );
+        }
+        continue;
+      }
+
+      const existingTop = hoistedRealDir.get(depName);
+      if (existingTop === undefined) {
+        hoistedRealDir.set(depName, resolvedSrc);
+        queue.push({
+          pkgName: depName,
+          srcDir: resolvedSrc,
+          destDir: join(outModulesDir, depName),
+        });
+      } else if (existingTop !== resolvedSrc) {
+        queue.push({
+          pkgName: depName,
+          srcDir: resolvedSrc,
+          destDir: join(current.destDir, 'node_modules', depName),
+        });
+      }
+    }
+  }
+}
+
+rmSync(OUT_DIR, { recursive: true, force: true });
+mkdirSync(OUT_DIR, { recursive: true });
+
+materializeProductionNodeModules(join(OUT_DIR, 'node_modules'));
+
+// Copy compiled SvelteKit adapter-node build output (excluding source maps).
+cpSync(BUILD_DIR, join(OUT_DIR, 'build'), {
+  recursive: true,
+  filter: (srcPath) => !srcPath.endsWith('.map'),
+});
+
+writeFileSync(
+  join(OUT_DIR, 'package.json'),
+  `${JSON.stringify({ name: 'inkytinky-web-ssr', private: true, type: 'module' }, null, 2)}\n`,
+  'utf8',
+);
+writeFileSync(join(OUT_DIR, 'index.js'), LAMBDA_SERVER_INDEX_JS, 'utf8');
+
+// Verify all SSR server entry modules load cleanly under `--no-experimental-require-module`
+// (matching AWS Lambda Web Functions `nodejs24.x` runtime constraints).
+execFileSync(
+  process.execPath,
+  [
+    '--no-experimental-require-module',
+    '--input-type=module',
+    '-e',
+    `import { handler } from ${JSON.stringify(join(OUT_DIR, 'build', 'handler.js'))};
+     import * as projectPage from ${JSON.stringify(join(OUT_DIR, 'build', 'server', 'entries', 'pages', 'projects', '_slug_', '_page.server.ts.js'))};
+     import * as docPage from ${JSON.stringify(join(OUT_DIR, 'build', 'server', 'entries', 'pages', 'doc', '_...path_', '_page.server.ts.js'))};
+     if (typeof handler !== 'function' || typeof projectPage.load !== 'function' || typeof docPage.load !== 'function') {
+       throw new Error('Packaged SSR handler or route loaders failed sanity check');
+     }`,
+  ],
+  { stdio: 'inherit' },
+);
+
+// Package a zip archive (`dist-lambda.zip`) and content-hash metadata (`dist-lambda.json`)
+// ready for SSE-S3 upload to the Lambda Web Function artifacts bucket.
+rmSync(ZIP_PATH, { force: true });
+execFileSync('zip', ['-q', '-r', ZIP_PATH, '.'], { cwd: OUT_DIR, stdio: 'inherit' });
+const sha256 = createHash('sha256').update(readFileSync(ZIP_PATH)).digest('hex');
+writeFileSync(
+  META_PATH,
+  `${JSON.stringify({ zipPath: ZIP_PATH, sha256, shortHash: sha256.slice(0, 16) }, null, 2)}\n`,
+  'utf8',
+);
+
+console.log(
+  `Packaged AWS Lambda Web Function bundle at ${OUT_DIR} (${ZIP_PATH}, sha256:${sha256.slice(0, 16)})`,
+);

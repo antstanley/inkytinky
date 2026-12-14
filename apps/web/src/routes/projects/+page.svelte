@@ -16,6 +16,9 @@
     type ProjectStatus,
     ProjectStatusSchema,
   } from '#lib/schemas.ts';
+  import type { PageProps } from './$types';
+
+  let { data }: PageProps = $props();
 
   const FORGES: readonly ProjectForge[] = ['github', 'gitlab', 'bitbucket', 'tangled'];
   const STATUSES: readonly ProjectStatus[] = [
@@ -27,9 +30,10 @@
     'failed',
   ];
 
-  let response = $state<ProjectListResponse | null>(null);
-  let loading = $state(true);
-  let errorMessage = $state<string | null>(null);
+  let clientResponse = $state<ProjectListResponse | null>(null);
+  let clientFilterKey = $state<string | null>(null);
+  let clientError = $state<string | null>(null);
+  let loading = $state(false);
   let searchDraft = $state('');
 
   let selectedArch = $derived.by((): ProjectArchitecture | null => {
@@ -60,15 +64,43 @@
   });
 
   let activeQuery = $derived((page.url.searchParams.get('q') ?? '').trim());
+  let filterKey = $derived(
+    [selectedArch ?? '', selectedForge ?? '', selectedStatus ?? '', activeQuery].join('|'),
+  );
+
+  let response = $derived(
+    clientResponse !== null && clientFilterKey === filterKey
+      ? clientResponse
+      : filterKey === data.initialFilterKey
+        ? data.initialResponse
+        : clientResponse,
+  );
+  let errorMessage = $derived(
+    clientError !== null
+      ? clientError
+      : filterKey === data.initialFilterKey
+        ? data.initialError
+        : null,
+  );
 
   $effect(() => {
     searchDraft = activeQuery;
   });
 
   $effect(() => {
+    const currentKey = filterKey;
+    if (
+      currentKey === data.initialFilterKey &&
+      (data.initialResponse !== null || data.initialError !== null)
+    ) {
+      clientError = null;
+      loading = false;
+      return;
+    }
+
     const controller = new AbortController();
     loading = true;
-    errorMessage = null;
+    clientError = null;
 
     const filters = {
       ...(selectedArch !== null ? { architectures: [selectedArch] } : {}),
@@ -82,9 +114,11 @@
         return;
       }
       if (res.ok) {
-        response = res.value;
+        clientResponse = res.value;
+        clientFilterKey = currentKey;
+        clientError = null;
       } else {
-        errorMessage = res.error.message;
+        clientError = res.error.message;
       }
       loading = false;
     });

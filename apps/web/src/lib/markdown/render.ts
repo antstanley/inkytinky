@@ -119,8 +119,8 @@ function stripTags(html: string): string {
   return html.replace(/<[^>]*>/g, '').trim();
 }
 
-const SAFE_HREF_RE = /^(?:(?:https?|mailto):|\/doc\/|#)/i;
-const SAFE_IMG_SRC_RE = /^https?:/i;
+export const SAFE_HREF_RE = /^(?:(?:https?|mailto):|\/doc\/|#)/i;
+export const SAFE_IMG_SRC_RE = /^https?:/i;
 let purifyHookRegistered = false;
 
 function ensurePurifyLinkSecurityHook(): void {
@@ -212,6 +212,7 @@ function createMarkdownParser(currentPath: CorpusPath, headings: TocHeading[]): 
 }
 
 function sanitizeRenderedHtml(rawHtml: string): string {
+  invariant(typeof DOMPurify.sanitize === 'function', 'DOMPurify requires an active DOM');
   ensurePurifyLinkSecurityHook();
   return DOMPurify.sanitize(rawHtml, {
     FORBID_TAGS: [
@@ -246,20 +247,22 @@ function sanitizeRenderedHtml(rawHtml: string): string {
 }
 
 /**
- * Renders GFM Markdown + OKF `[^label]` footnotes into strictly DOMPurify-sanitized HTML,
+ * Renders GFM Markdown + OKF `[^label]` footnotes into strictly sanitized HTML,
  * wrapping tables in `<div class="table-wrap" tabindex="0">` and rewriting internal `.md` links.
+ *
+ * Defaults to browser `DOMPurify`; SSR passes a strict server-side HTML sanitizer via `sanitize`.
  */
 export function renderMarkdownDocument(
   bodyMarkdown: string,
   currentPath: CorpusPath,
+  sanitize: (rawHtml: string) => string = sanitizeRenderedHtml,
 ): RenderedMarkdown {
-  invariant(typeof DOMPurify.sanitize === 'function', 'DOMPurify requires an active DOM');
   invariant(currentPath.endsWith('.md'), 'currentPath must be a valid CorpusPath');
 
   const headings: TocHeading[] = [];
   const marked = createMarkdownParser(currentPath, headings);
   const rawHtml = marked.parse(bodyMarkdown, { async: false });
-  const sanitized = sanitizeRenderedHtml(rawHtml);
+  const sanitized = sanitize(rawHtml);
 
   return { html: sanitized, headings };
 }

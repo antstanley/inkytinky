@@ -1,10 +1,12 @@
 /**
  * Canonical Open Graph & Twitter Card metadata registry and dynamic route resolver.
  *
- * Keeps client-side `<OpenGraphHead />` and CloudFront edge crawler responses
- * (`infra/lib/spa-rewrite.js`) aligned on exact titles, descriptions, 1200×630
- * mascot preview assets, and image alt text.
+ * Powers server-side rendered `<OpenGraphHead />` metadata and client-side navigation updates
+ * with exact titles, descriptions, 1200×630 mascot preview assets, and image alt text.
  */
+
+import { ARCHITECTURE_LABELS, FORGE_LABELS } from '#lib/projects/url.ts';
+import type { ProjectDetailResponse } from '#lib/schemas.ts';
 
 const OG_SITE_NAME = 'inkytinky';
 export const OG_DEFAULT_ORIGIN = 'https://inkytinky.dev';
@@ -263,7 +265,8 @@ function normalizePathname(rawPath: string): string {
   }
   const withoutQuery = trimmed.split(/[?#]/, 1)[0] ?? '/';
   const withSlash = withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`;
-  return withSlash.length > 1 ? withSlash.replace(/\/+$/, '') : '/';
+  const stripped = withSlash.replace(/\/+$/, '');
+  return stripped.length > 0 ? stripped : '/';
 }
 
 /** Formats a repository slug (`github-eriskii-erisinky`) into a clean display label. */
@@ -403,4 +406,102 @@ export function resolveOpenGraphForPath(
     mascot: preset.mascot,
     mascotLabel: preset.mascotLabel,
   };
+}
+
+/**
+ * Formats a concise, crawler-friendly Open Graph description from a live project record,
+ * surfacing the real project summary, supported architectures, primary language, and status.
+ */
+export function formatProjectOgDescription(project: ProjectDetailResponse['project']): string {
+  const archLabels = project.architectures.map((arch) => ARCHITECTURE_LABELS[arch]);
+  const metaParts: string[] = [];
+  if (archLabels.length > 0) {
+    metaParts.push(archLabels.join(', '));
+  }
+  if (project.primary_language !== undefined && project.primary_language.trim().length > 0) {
+    metaParts.push(project.primary_language.trim());
+  }
+  if (project.license !== undefined && project.license.trim().length > 0) {
+    metaParts.push(project.license.trim());
+  }
+  const metaSuffix = metaParts.length > 0 ? ` (${metaParts.join(' · ')})` : '';
+
+  const summary = project.summary?.trim();
+  if (summary !== undefined && summary.length > 0) {
+    const combined = `${summary}${metaSuffix}`;
+    return clampOgText(combined.length <= 200 ? combined : summary, 200);
+  }
+
+  const forge = FORGE_LABELS[project.forge];
+  if (project.status === 'ready') {
+    return clampOgText(
+      `${project.display_name} on ${forge}${metaSuffix} — assessed Inkling 2 Mini project page with benchmarks, techniques, and OKF v0.2 corpus citations.`,
+      200,
+    );
+  }
+  return clampOgText(
+    `${project.display_name} on ${forge}${metaSuffix} — Inkling 2 Mini automated assessment status: ${project.status}.`,
+    200,
+  );
+}
+
+/**
+ * Extracts a clean plain-text excerpt from Markdown prose when a corpus document lacks
+ * an explicit frontmatter `description`.
+ */
+export function extractMarkdownOgExcerpt(markdownBody: string): string | undefined {
+  // Strip fenced code blocks (including multi-paragraph blocks with blank lines) before chunking.
+  const withoutFences: string[] = [];
+  let activeFence: { readonly char: '`' | '~'; readonly len: number } | null = null;
+  for (const line of markdownBody.split(/\r?\n/)) {
+    const trimmedLine = line.trimStart();
+    if (activeFence === null) {
+      const open = trimmedLine.match(/^(`{3,}|~{3,})/);
+      if (open !== null && open[1] !== undefined) {
+        activeFence = {
+          char: open[1][0] as '`' | '~',
+          len: open[1].length,
+        };
+        continue;
+      }
+      withoutFences.push(line);
+    } else {
+      const close = trimmedLine.match(/^(`{3,}|~{3,})\s*$/);
+      if (
+        close !== null &&
+        close[1] !== undefined &&
+        close[1][0] === activeFence.char &&
+        close[1].length >= activeFence.len
+      ) {
+        activeFence = null;
+      }
+    }
+  }
+
+  const blocks = withoutFences.join('\n').split(/\n\s*\n/);
+  for (const rawBlock of blocks) {
+    const trimmed = rawBlock.trim();
+    if (
+      trimmed.length === 0 ||
+      trimmed.startsWith('#') ||
+      trimmed.startsWith('|') ||
+      trimmed.startsWith('>') ||
+      trimmed.startsWith('---') ||
+      trimmed.startsWith('[^')
+    ) {
+      continue;
+    }
+    const plain = trimmed
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, '')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/\[\^[^\]]+\]/g, '')
+      .replace(/<[^>]+>/g, '')
+      .replace(/[`*_~]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (plain.length >= 24) {
+      return clampOgText(plain, 200);
+    }
+  }
+  return undefined;
 }

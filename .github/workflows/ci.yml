@@ -43,7 +43,7 @@ jobs:
         run: cargo test --doc --workspace
 
   web:
-    name: SvelteKit 3 Web SPA
+    name: SvelteKit 3 SSR Web Portal
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -54,7 +54,7 @@ jobs:
 
       - uses: actions/setup-node@v6.5.0
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       - name: Install workspace dependencies
@@ -75,8 +75,10 @@ jobs:
       - name: Unit and Vitest Browser Mode tests
         run: pnpm --filter web test
 
-      - name: Static SPA build
-        run: pnpm --filter web build
+      - name: SSR build & Lambda Web Function package
+        run: |
+          pnpm --filter web build
+          pnpm --filter web package:lambda
 
   infra:
     name: AWS CDK Infrastructure
@@ -90,7 +92,7 @@ jobs:
 
       - uses: actions/setup-node@v6.5.0
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       - name: Install workspace dependencies

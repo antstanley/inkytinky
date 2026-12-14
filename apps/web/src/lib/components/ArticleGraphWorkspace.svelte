@@ -26,14 +26,17 @@
   interface Props {
     corpusPath: string;
     routePrefix: '/doc' | '/graph';
+    initialDoc?: LoadedDocument | null;
+    initialError?: AppError | null;
   }
 
-  let { corpusPath, routePrefix }: Props = $props();
+  let { corpusPath, routePrefix, initialDoc = null, initialError = null }: Props = $props();
 
   let depth = $state<number>(GRAPH_DEPTH_DEFAULT);
   let direction = $state<GraphDirection>('dependents');
-  let loaded = $state<LoadedDocument | null>(null);
-  let loadError = $state<AppError | null>(null);
+  let clientLoaded = $state<LoadedDocument | null>(null);
+  let clientLoadedPath = $state<string | null>(null);
+  let clientLoadError = $state<AppError | null>(null);
   let loadingDoc = $state(false);
   let incoming = $state<readonly NormalizedRelationEdge[]>([]);
   let outgoing = $state<readonly NormalizedRelationEdge[]>([]);
@@ -46,6 +49,22 @@
 
   let isIndexHydrated = $derived(
     searchClient.stage === 'meta_ready' || searchClient.stage === 'regions_ready',
+  );
+  let loaded = $derived(
+    clientLoaded !== null && clientLoadedPath === corpusPath
+      ? clientLoaded
+      : initialDoc !== null && initialDoc.path === corpusPath
+        ? initialDoc
+        : null,
+  );
+  let loadError = $derived(
+    loaded !== null
+      ? null
+      : clientLoadError !== null
+        ? clientLoadError
+        : initialDoc === null
+          ? initialError
+          : null,
   );
 
   // Sync depth & direction controls from URL search params.
@@ -101,23 +120,35 @@
     const targetPath = corpusPath;
     const stage = searchClient.stage;
     const hydrated = isIndexHydrated;
-    const _tick = reloadTick;
-    void _tick;
+    const tick = reloadTick;
+    const hasSsrDoc = initialDoc !== null && initialDoc.path === targetPath;
 
     if (targetPath.length === 0) {
-      loaded = null;
-      loadError = { code: 'invalid_path', message: 'No corpus document path specified.' };
+      clientLoaded = null;
+      clientLoadedPath = null;
+      clientLoadError = { code: 'invalid_path', message: 'No corpus document path specified.' };
       return;
     }
 
-    if (stage === 'loading_manifest') {
+    // Keep the SSR-rendered article visible until the Web Worker index finishes hydrating
+    // (unless the user explicitly triggered a reload).
+    if (hasSsrDoc && !hydrated && tick === 0) {
+      clientLoadError = null;
+      loadingDoc = false;
+      return;
+    }
+
+    if (stage === 'loading_manifest' && !hasSsrDoc) {
+      clientLoadError = null;
       loadingDoc = true;
       return;
     }
 
     const controller = new AbortController();
-    loadingDoc = true;
-    loadError = null;
+    if (!hasSsrDoc) {
+      loadingDoc = true;
+    }
+    clientLoadError = null;
     incoming = [];
     outgoing = [];
 
@@ -135,12 +166,17 @@
         return;
       }
       if (!res.ok) {
-        loaded = null;
-        loadError = res.error;
+        if (!hasSsrDoc) {
+          clientLoaded = null;
+          clientLoadedPath = null;
+          clientLoadError = res.error;
+        }
         loadingDoc = false;
         return;
       }
-      loaded = res.value;
+      clientLoaded = res.value;
+      clientLoadedPath = targetPath;
+      clientLoadError = null;
       loadingDoc = false;
 
       if (hydrated && res.value.entityId !== null) {
@@ -236,7 +272,10 @@
   title={routePrefix === '/graph'
     ? `Graph: ${displayTitle} · inkytinky`
     : `${displayTitle} · inkytinky`}
-  description={loaded?.frontmatter?.description ?? loaded?.lookupItem?.description ?? undefined}
+  description={loaded?.frontmatter?.description ??
+    loaded?.lookupItem?.description ??
+    loaded?.ogExcerpt ??
+    undefined}
 />
 
 <div class="split-workspace">

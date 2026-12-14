@@ -7,6 +7,7 @@ import type { PortalStackConfig } from './config.js';
 import { IndexingConstruct } from './indexing-construct.js';
 import { ProjectsConstruct } from './projects-construct.js';
 import { StorageConstruct } from './storage-construct.js';
+import { WebFunctionConstruct } from './web-function-construct.js';
 
 /** Props for [`PortalStack`]. */
 export interface PortalStackProps extends StackProps {
@@ -14,7 +15,8 @@ export interface PortalStackProps extends StackProps {
 }
 
 /**
- * Root AWS CDK stack composing storage, compute, S3/SQS indexing, and single CloudFront CDN.
+ * Root AWS CDK stack composing storage, compute, SvelteKit 3 SSR Lambda Web Function,
+ * S3/SQS indexing, and single CloudFront CDN.
  *
  * GPU inference networking (`InferenceNetworkStack`) and EC2/LMI compute (`InferenceGpuStack`)
  * live in separate stacks so portal deploys never block on or roll back with EC2 GPU capacity.
@@ -24,6 +26,7 @@ export class PortalStack extends Stack {
   public readonly projects: ProjectsConstruct;
   public readonly compute: ComputeConstruct;
   public readonly indexing: IndexingConstruct;
+  public readonly webFunction: WebFunctionConstruct;
   public readonly cdn: CdnConstruct;
 
   constructor(scope: Construct, id: string, props: PortalStackProps) {
@@ -57,12 +60,20 @@ export class PortalStack extends Stack {
       indexerLambda: this.compute.indexerLambda,
     });
 
+    this.webFunction = new WebFunctionConstruct(this, 'WebSsr', {
+      config,
+      httpApi: this.compute.httpApi,
+    });
+
     this.cdn = new CdnConstruct(this, 'Cdn', {
       config,
       webAssetsBucket: this.storage.webAssetsBucket,
       corpusDataBucket: this.storage.corpusDataBucket,
       httpApi: this.compute.httpApi,
+      webFunctionEndpointDomainName: this.webFunction.endpointDomainName,
     });
+
+    this.webFunction.bindDistribution(this.cdn.distributionArn);
 
     this.compute.bindDistribution(
       this.cdn.publicDomainName,
@@ -82,7 +93,7 @@ export class PortalStack extends Stack {
     new CfnOutput(this, 'DistributionDomainName', {
       value: this.cdn.distribution.distributionDomainName,
       description:
-        'Single CloudFront distribution domain serving SPA, index, signed corpus, and API',
+        'Single CloudFront distribution domain serving SSR Web Function, static assets, index, signed corpus, and API',
     });
     new CfnOutput(this, 'DistributionId', {
       value: this.cdn.distribution.distributionId,
@@ -90,7 +101,16 @@ export class PortalStack extends Stack {
     });
     new CfnOutput(this, 'WebAssetsBucketName', {
       value: this.storage.webAssetsBucket.bucketName,
-      description: 'Private S3 bucket hosting SvelteKit 3 SPA assets',
+      description:
+        'Private S3 bucket hosting SvelteKit 3 immutable client chunks, fonts, and OG PNGs',
+    });
+    new CfnOutput(this, 'WebFunctionName', {
+      value: this.webFunction.webFunction.functionName,
+      description: 'AWS Lambda Web Function name serving SvelteKit 3 SSR HTML',
+    });
+    new CfnOutput(this, 'WebFunctionEndpointDomainName', {
+      value: this.webFunction.endpointDomainName,
+      description: 'IAM-authenticated Lambda Web Function endpoint domain behind CloudFront OAC',
     });
     new CfnOutput(this, 'CorpusDataBucketName', {
       value: this.storage.corpusDataBucket.bucketName,

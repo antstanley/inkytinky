@@ -1,4 +1,4 @@
-import adapter from '@sveltejs/adapter-static';
+import adapter from '@sveltejs/adapter-node';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite-plus';
 import { playwright } from 'vite-plus/test/browser-playwright';
@@ -9,16 +9,22 @@ export default defineConfig({
   plugins: [
     sveltekit({
       adapter: adapter({
-        pages: 'build',
-        assets: 'build',
-        fallback: 'index.html',
+        out: 'build',
         precompress: false,
-        strict: true,
       }),
       csp: {
         mode: 'hash',
         directives: {
+          'default-src': ['self'],
           'script-src': ['self', 'wasm-unsafe-eval'],
+          'worker-src': ['self'],
+          'connect-src': ['self'],
+          'img-src': ['self', 'data:'],
+          'style-src': ['self', 'unsafe-inline'],
+          'font-src': ['self'],
+          'object-src': ['none'],
+          'base-uri': ['self'],
+          'frame-ancestors': ['none'],
         },
       },
     }),
@@ -45,14 +51,29 @@ export default defineConfig({
   optimizeDeps: {
     exclude: ['okf-search-wasm'],
   },
+  ssr: {
+    // Bundle `sanitize-html` (and its ESM-only `htmlparser2` dep) into pure ESM server output
+    // so AWS Lambda `nodejs24.x` (`--no-experimental-require-module`) never hits ERR_REQUIRE_ESM.
+    noExternal: ['sanitize-html'],
+  },
   fmt: {
     printWidth: 100,
     singleQuote: true,
     semi: true,
-    ignorePatterns: ['.svelte-kit/**', 'build/**', 'src/lib/banner/*-l2a-data.json'],
+    ignorePatterns: [
+      '.svelte-kit/**',
+      'build/**',
+      'dist-lambda/**',
+      'src/lib/banner/*-l2a-data.json',
+    ],
   },
   lint: {
-    ignorePatterns: ['.svelte-kit/**', 'build/**', 'src/lib/banner/*-l2a-data.json'],
+    ignorePatterns: [
+      '.svelte-kit/**',
+      'build/**',
+      'dist-lambda/**',
+      'src/lib/banner/*-l2a-data.json',
+    ],
     options: {
       typeAware: true,
       typeCheck: true,

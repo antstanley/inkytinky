@@ -50,6 +50,7 @@ export interface LoadedDocument {
   readonly headings: readonly TocHeading[];
   readonly contentLength: number;
   readonly etag: string;
+  readonly ogExcerpt?: string | undefined;
 }
 
 /** Injectable dependencies enabling deterministic unit and browser testing. */

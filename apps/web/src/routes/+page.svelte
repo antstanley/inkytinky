@@ -9,6 +9,9 @@
     SEED_DOCUMENTS,
     encodeCorpusRoutePath,
   } from '#lib/search/helpers.ts';
+  import type { PageProps } from './$types';
+
+  let { data }: PageProps = $props();
 
   let query = $state('');
 
@@ -48,7 +51,11 @@
     </section>
   </InklingBanner>
 
-  <ProjectMatrixDashboard />
+  <ProjectMatrixDashboard
+    initialMatrix={data.initialMatrix}
+    initialMatrixArch={data.initialMatrixArch}
+    initialMatrixError={data.initialMatrixError}
+  />
 
   <section class="seeds-section" aria-labelledby="seeds-heading">
     <div class="section-header">

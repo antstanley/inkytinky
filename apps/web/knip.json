@@ -9,12 +9,12 @@
   ],
   "project": ["src/**/*.{ts,svelte}!", "tests/**/*.ts"],
   "tags": ["-public"],
-  "ignore": [".svelte-kit/**", "build/**", "src/lib/banner/*-l2a-data.json"],
+  "ignore": [".svelte-kit/**", "build/**", "dist-lambda/**", "src/lib/banner/*-l2a-data.json"],
   "ignoreBinaries": ["vp", "svelte-check"],
   "ignoreDependencies": [
     "playwright",
     "@vitest/browser-playwright",
-    "@sveltejs/adapter-static",
+    "@sveltejs/adapter-node",
     "@sveltejs/kit",
     "@sveltejs/vite-plugin-svelte",
     "svelte-check"

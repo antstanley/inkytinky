@@ -8,8 +8,13 @@
   import { documentLoader } from '#lib/markdown/loader.ts';
   import { searchClient } from '#lib/search/client.svelte.ts';
   import type { HealthResponse } from '#lib/schemas.ts';
+  import type { PageProps } from './$types';
 
-  let health = $state<HealthResponse | null>(null);
+  let { data }: PageProps = $props();
+
+  let clientHealth = $state<HealthResponse | null>(null);
+  let health = $derived(clientHealth ?? data.initialHealth);
+  let remoteStatus = $derived(searchClient.remoteStatus ?? data.initialRemoteStatus);
   let diagnostics = $state<DiagnosticsResult | null>(null);
   let severityFilter = $state<'all' | 'error' | 'warning' | 'info'>('all');
   let checking = $state(false);
@@ -24,7 +29,7 @@
       getHealth(),
     ]);
     if (healthRes.ok) {
-      health = healthRes.value;
+      clientHealth = healthRes.value;
     }
     if (statusRes.ok) {
       checkMessage = searchClient.updateAvailable
@@ -193,26 +198,26 @@
             </tr>
             <tr>
               <th>Manifest URL</th>
-              <td class="mono">{searchClient.remoteStatus?.manifest_url ?? '/index/manifest.osnm'}</td>
+              <td class="mono">{remoteStatus?.manifest_url ?? '/index/manifest.osnm'}</td>
             </tr>
             <tr>
               <th>Manifest ETag</th>
-              <td class="mono">{searchClient.remoteStatus?.manifest_etag ?? '—'}</td>
+              <td class="mono">{remoteStatus?.manifest_etag ?? '—'}</td>
             </tr>
             <tr>
               <th>Generation ID</th>
-              <td class="mono">{searchClient.remoteStatus?.generation_id ?? '—'}</td>
+              <td class="mono">{remoteStatus?.generation_id ?? '—'}</td>
             </tr>
             <tr>
               <th>Published at</th>
-              <td class="mono">{searchClient.remoteStatus?.published_at ?? '—'}</td>
+              <td class="mono">{remoteStatus?.published_at ?? '—'}</td>
             </tr>
             <tr>
               <th>Shard buckets</th>
               <td class="mono">
-                {#if searchClient.remoteStatus}
-                  {searchClient.remoteStatus.meta_shards} meta +
-                  {searchClient.remoteStatus.regions_shards} regions ({searchClient.remoteStatus.shard_count}
+                {#if remoteStatus}
+                  {remoteStatus.meta_shards} meta +
+                  {remoteStatus.regions_shards} regions ({remoteStatus.shard_count}
                   buckets)
                 {:else}
                   —
@@ -222,9 +227,9 @@
             <tr>
               <th>Document / concept count</th>
               <td class="mono">
-                {#if searchClient.remoteStatus}
-                  {searchClient.remoteStatus.document_count.toLocaleString()} docs ·
-                  {searchClient.remoteStatus.concept_count.toLocaleString()} concepts
+                {#if remoteStatus}
+                  {remoteStatus.document_count.toLocaleString()} docs ·
+                  {remoteStatus.concept_count.toLocaleString()} concepts
                 {:else}
                   —
                 {/if}
