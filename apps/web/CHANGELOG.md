@@ -1,5 +1,11 @@
 # web
 
+## 0.5.1
+
+### Patch Changes
+
+- Remove visible text labels and caption badges from all portal mascots and regenerated `1200×630` Open Graph preview cards for a cleaner visual presentation.
+
 ## 0.5.0
 
 ### Minor Changes
