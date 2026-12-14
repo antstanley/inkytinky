@@ -77,10 +77,12 @@
       return;
     }
     if (!hydrated) {
+      selectedItem = null;
       return;
     }
 
     let cancelled = false;
+    selectedItem = null;
     loading = true;
     relationError = null;
     incomingVisible = RELATIONS_PAGE_SIZE;
@@ -152,17 +154,20 @@
     return true;
   }
 
+  let activeSelectedItem = $derived(
+    selectedItem !== null && selectedItem.relative_path === corpusPath ? selectedItem : null,
+  );
   let filteredIncoming = $derived(incomingAll.filter(matchesFilters));
   let filteredOutgoing = $derived(outgoingAll.filter(matchesFilters));
   let trustLabel = $derived(
-    extractRecordLabel(selectedItem?.trust, ['declared_trust_tier', 'tier', 'status']),
+    extractRecordLabel(activeSelectedItem?.trust, ['declared_trust_tier', 'tier', 'status']),
   );
 </script>
 
 <OpenGraphHead
   preset="relations"
-  title={`Relations: ${selectedItem?.title ?? data.docTitle ?? corpusPath} · inkytinky`}
-  description={selectedItem?.description ?? data.docDescription ?? undefined}
+  title={`Relations: ${activeSelectedItem?.title ?? data.docTitle ?? corpusPath} · inkytinky`}
+  description={activeSelectedItem?.description ?? data.docDescription ?? undefined}
 />
 
 <div class="relations-page">
@@ -273,14 +278,14 @@
 
       <section class="pane center-pane" aria-label="Selected document">
         <span class="center-eyebrow">Selected document</span>
-        <h2 class="center-title">{selectedItem?.title ?? corpusPath}</h2>
+        <h2 class="center-title">{activeSelectedItem?.title ?? data.docTitle ?? corpusPath}</h2>
         <p class="center-path">{corpusPath}</p>
-        {#if selectedItem?.description}
-          <p class="center-desc">{selectedItem.description}</p>
+        {#if activeSelectedItem?.description}
+          <p class="center-desc">{activeSelectedItem.description}</p>
         {/if}
         <div class="center-badges">
-          {#if selectedItem?.concept_type}
-            <span class="chip">{selectedItem.concept_type}</span>
+          {#if activeSelectedItem?.concept_type}
+            <span class="chip">{activeSelectedItem.concept_type}</span>
           {/if}
           {#if trustLabel}
             <span class="chip">{trustLabel}</span>

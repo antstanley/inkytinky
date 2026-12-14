@@ -325,6 +325,10 @@ export function parsePortalStackConfig(raw: unknown): PortalStackConfig {
     );
   }
 
+  if ((cfg.webFunctionS3Bucket === undefined) !== (cfg.webFunctionS3Key === undefined)) {
+    throw new Error('webFunctionS3Bucket and webFunctionS3Key must be provided together');
+  }
+
   const { inferenceMemoryMib, inferenceMemoryGibPerVcpu } = resolveAndValidateGpuConfig(cfg);
   const normalizedProvider = validateNanusProviderConfig(cfg);
   const nanusContextMode =

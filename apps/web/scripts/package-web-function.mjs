@@ -45,19 +45,27 @@ import { handler } from './build/handler.js';
 function parseListenTarget() {
   const rawEndpoint = process.env.AWS_LAMBDA_HTTP_ENDPOINT?.trim();
   if (rawEndpoint && rawEndpoint.length > 0) {
-    const lastColon = rawEndpoint.lastIndexOf(':');
+    const normalized = rawEndpoint.replace(/^https?:\\/\\//i, '').replace(/\\/+$/, '');
+    const lastColon = normalized.lastIndexOf(':');
     if (lastColon > 0) {
-      const host = rawEndpoint.slice(0, lastColon).replace(/^\\[|\\]$/g, '');
-      const port = Number.parseInt(rawEndpoint.slice(lastColon + 1), 10);
-      if (host.length > 0 && Number.isFinite(port) && port > 0) {
-        return { host, port };
+      const host = normalized.slice(0, lastColon).replace(/^\\[|\\]$/g, '');
+      const portRaw = normalized.slice(lastColon + 1);
+      if (/^\\d+$/.test(portRaw)) {
+        const port = Number.parseInt(portRaw, 10);
+        if (host.length > 0 && port > 0 && port <= 65535) {
+          return { host, port };
+        }
       }
     }
     throw new Error(\`Invalid AWS_LAMBDA_HTTP_ENDPOINT: \${rawEndpoint}\`);
   }
 
   const host = process.env.HOST?.trim() || '127.0.0.1';
-  const port = Number.parseInt(process.env.PORT?.trim() || '3000', 10);
+  const portRaw = process.env.PORT?.trim() || '3000';
+  const port = /^\\d+$/.test(portRaw) ? Number.parseInt(portRaw, 10) : NaN;
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    throw new Error(\`Invalid PORT: \${portRaw}\`);
+  }
   return { host, port };
 }
 
@@ -78,7 +86,12 @@ server.listen(port, host, () => {
   console.log(\`inkytinky SSR server listening on http://\${host}:\${port}\`);
 });
 
+let shuttingDown = false;
 function shutdown() {
+  if (shuttingDown) {
+    return;
+  }
+  shuttingDown = true;
   server.closeIdleConnections?.();
   server.close(() => {
     process.exit(0);

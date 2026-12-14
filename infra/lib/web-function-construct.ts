@@ -90,9 +90,13 @@ export class WebFunctionConstruct extends Construct {
       API_ORIGIN: httpApi.apiEndpoint,
       ORIGIN_VERIFY_SECRET_ARN: config.originVerifySecretArn,
       AWS_LAMBDA_NODEJS_ENTRYPOINT: 'index.js',
-      PROTOCOL_HEADER: 'cloudfront-forwarded-proto',
-      HOST_HEADER: 'x-forwarded-host',
-      ...(config.domainName !== undefined ? { ORIGIN: `https://${config.domainName}` } : {}),
+      // CloudFront enforces ViewerProtocolPolicy.REDIRECT_TO_HTTPS, so omitting PROTOCOL_HEADER
+      // makes adapter-node unconditionally resolve `https` (preventing viewer protocol spoofing
+      // and SSR cache poisoning). Custom-domain stacks pin ORIGIN directly; bare dev stacks read
+      // the viewer Host stamped into x-forwarded-host by ForwardViewerHostFunction.
+      ...(config.domainName !== undefined
+        ? { ORIGIN: `https://${config.domainName}` }
+        : { HOST_HEADER: 'x-forwarded-host' }),
     };
 
     this.revision = new CfnWebFunctionRevision(this, 'WebSsrRevision', {

@@ -51,20 +51,24 @@ if [[ "$HOME_STATUS" != "200" || "$PROJECTS_STATUS" != "200" ]]; then
   echo "error: expected 200 for / ($HOME_STATUS) and /projects ($PROJECTS_STATUS)" >&2
   exit 1
 fi
-HOME_HTML="$(curl -fsS "$BASE_URL/")"
+HOME_HTML="$(retry_curl "$BASE_URL/")"
 if ! printf '%s' "$HOME_HTML" | grep -q 'property="og:title"'; then
   echo "error: SSR response for / is missing Open Graph metadata" >&2
+  exit 1
+fi
+if ! printf '%s' "$HOME_HTML" | grep -Fq "property=\"og:url\" content=\"${BASE_URL}/\""; then
+  echo "error: SSR response for / has unexpected og:url (expected ${BASE_URL}/)" >&2
   exit 1
 fi
 echo "  OK: HTTP 200 on / and /projects with SSR Open Graph tags"
 
 echo "[2/7] Verifying honest 404 on missing static asset and missing project slug ..."
-MISSING_ASSET_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/_app/immutable/nonexistent.js")"
+MISSING_ASSET_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/_app/immutable/nonexistent.js" || echo "000")"
 if [[ "$MISSING_ASSET_STATUS" != "404" && "$MISSING_ASSET_STATUS" != "403" ]]; then
   echo "error: expected honest 404/403 for missing static asset, got $MISSING_ASSET_STATUS" >&2
   exit 1
 fi
-MISSING_PROJECT_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/projects/github-nonexistent-smoke-check-404")"
+MISSING_PROJECT_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/projects/github-nonexistent-smoke-check-404" || echo "000")"
 if [[ "$MISSING_PROJECT_STATUS" != "404" ]]; then
   echo "error: expected honest 404 for unknown project slug, got $MISSING_PROJECT_STATUS" >&2
   exit 1
@@ -123,7 +127,7 @@ fi
 
 if [[ "$CORPUS_READY" == "true" ]]; then
   echo "[5/7] Checking GET $BASE_URL/index/manifest.osnm and SSR /doc/$SAMPLE_PATH ..."
-  MANIFEST_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/index/manifest.osnm")"
+  MANIFEST_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/index/manifest.osnm" || echo "000")"
   DOC_STATUS="$(wait_for_status "$BASE_URL/doc/$SAMPLE_PATH" "200" 6 || true)"
   if [[ "$MANIFEST_STATUS" != "200" || "$DOC_STATUS" != "200" ]]; then
     echo "error: expected 200 for /index/manifest.osnm ($MANIFEST_STATUS) and /doc/$SAMPLE_PATH ($DOC_STATUS)" >&2
@@ -135,7 +139,7 @@ else
 fi
 
 echo "[6/7] Verifying unsigned GET $BASE_URL/corpus/$SAMPLE_PATH is denied (HTTP 403) ..."
-UNSIGNED_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/corpus/$SAMPLE_PATH")"
+UNSIGNED_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/corpus/$SAMPLE_PATH" || echo "000")"
 if [[ "$UNSIGNED_STATUS" != "403" ]]; then
   echo "error: expected 403 for unsigned /corpus/*, got $UNSIGNED_STATUS" >&2
   exit 1

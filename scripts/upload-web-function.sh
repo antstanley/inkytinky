@@ -20,6 +20,11 @@ fi
 ARTIFACTS_BUCKET="$1"
 ENV_NAME="$2"
 
+if [[ ! "$ENV_NAME" =~ ^[a-z0-9-]+$ ]]; then
+  echo "error: invalid env-name '$ENV_NAME' (expected lowercase alphanumeric/hyphen)" >&2
+  exit 1
+fi
+
 if [[ ! -f "$ZIP_PATH" || ! -f "$META_PATH" ]]; then
   echo "error: packaged SSR zip not found at $ZIP_PATH (run pnpm --filter web package:lambda first)" >&2
   exit 1
@@ -31,6 +36,10 @@ with open(sys.argv[1], "r", encoding="utf-8") as fh:
     print(json.load(fh)["shortHash"])
 PY
 )"
+if [[ ! "$SHORT_HASH" =~ ^[0-9a-f]{16}$ ]]; then
+  echo "error: invalid shortHash '$SHORT_HASH' in $META_PATH" >&2
+  exit 1
+fi
 S3_KEY="web-ssr/${ENV_NAME}/web-ssr-${SHORT_HASH}.zip"
 
 if aws s3api head-object --bucket "$ARTIFACTS_BUCKET" --key "$S3_KEY" >/dev/null 2>&1; then

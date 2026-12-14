@@ -37,6 +37,8 @@ import { renderServerMarkdownDocument } from '#lib/server/markdown.ts';
 
 const DEFAULT_DEV_BACKEND_ORIGIN = 'http://127.0.0.1:8787';
 const ORIGIN_VERIFY_CACHE_TTL_MS = 5 * 60 * 1_000;
+const ORIGIN_VERIFY_FORCE_REFRESH_MIN_INTERVAL_MS = 10 * 1_000;
+const SECRETS_LOOKUP_TIMEOUT_MS = 5_000;
 
 /** Server-rendered corpus document plus a plain-text OG excerpt fallback. */
 export interface ServerLoadedDocument extends LoadedDocument {
@@ -52,6 +54,7 @@ export interface ServerBackendOptions {
 
 interface CachedOriginSecret {
   readonly value: string;
+  readonly fetchedAtMs: number;
   readonly expiresAtMs: number;
 }
 
@@ -87,8 +90,13 @@ async function resolveOriginVerifyHeader(
   }
 
   const now = Date.now();
-  if (!forceRefresh && cachedOriginSecret !== null && cachedOriginSecret.expiresAtMs > now) {
-    return cachedOriginSecret.value;
+  if (cachedOriginSecret !== null && cachedOriginSecret.expiresAtMs > now) {
+    if (
+      !forceRefresh ||
+      now - cachedOriginSecret.fetchedAtMs < ORIGIN_VERIFY_FORCE_REFRESH_MIN_INTERVAL_MS
+    ) {
+      return cachedOriginSecret.value;
+    }
   }
 
   if (inflightOriginSecret !== null) {
@@ -100,14 +108,19 @@ async function resolveOriginVerifyHeader(
       if (secretsClient === null) {
         secretsClient = new SecretsManagerClient({});
       }
-      const res = await secretsClient.send(new GetSecretValueCommand({ SecretId: secretArn }));
+      const res = await secretsClient.send(new GetSecretValueCommand({ SecretId: secretArn }), {
+        abortSignal: AbortSignal.timeout(SECRETS_LOOKUP_TIMEOUT_MS),
+      });
       const secret = res.SecretString?.trim();
       if (secret === undefined || secret.length === 0) {
+        cachedOriginSecret = null;
         return null;
       }
+      const fetchedAtMs = Date.now();
       cachedOriginSecret = {
         value: secret,
-        expiresAtMs: Date.now() + ORIGIN_VERIFY_CACHE_TTL_MS,
+        fetchedAtMs,
+        expiresAtMs: fetchedAtMs + ORIGIN_VERIFY_CACHE_TTL_MS,
       };
       return secret;
     } finally {
@@ -192,6 +205,7 @@ async function serverRequestJson<S extends v.BaseSchema<unknown, unknown, v.Base
     options?.originVerifyHeader === undefined &&
     (process.env['ORIGIN_VERIFY_SECRET_ARN']?.trim().length ?? 0) > 0
   ) {
+    await responseOrErr.body?.cancel().catch(() => undefined);
     responseOrErr = await executeAttempt(true);
     if (!(responseOrErr instanceof Response)) {
       return err(responseOrErr);
@@ -345,6 +359,20 @@ export async function serverLoadDocument(
   const apiOrigin = resolveApiOrigin(options?.apiOrigin);
   const fetchFn = options?.fetch ?? globalThis.fetch;
   const fetchUrl = resolveServerCorpusFetchUrl(presignRes.value.url, apiOrigin);
+  try {
+    const parsedUrl = new URL(fetchUrl);
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+      return err({
+        code: 'upstream_error',
+        message: `SSR corpus Markdown presign returned unsupported protocol: ${parsedUrl.protocol}`,
+      });
+    }
+  } catch {
+    return err({
+      code: 'upstream_error',
+      message: 'SSR corpus Markdown presign returned a malformed URL',
+    });
+  }
 
   let response: Response;
   try {
@@ -360,6 +388,7 @@ export async function serverLoadDocument(
   }
 
   if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
     return err({
       code:
         response.status === 404
@@ -372,7 +401,15 @@ export async function serverLoadDocument(
     });
   }
 
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  let bytes: Uint8Array;
+  try {
+    bytes = new Uint8Array(await response.arrayBuffer());
+  } catch (caught: unknown) {
+    return err({
+      code: 'upstream_error',
+      message: `SSR corpus Markdown body read failed: ${caught instanceof Error ? caught.message : String(caught)}`,
+    });
+  }
   const verification = verifyContentHash(bytes, null);
   const markdownText = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
   const split = splitFrontmatter(markdownText);

@@ -71,6 +71,9 @@ const SERVER_SANITIZE_OPTIONS: sanitizeHtml.IOptions = {
     section: ['data-footnotes'],
   },
   allowedSchemes: ['http', 'https', 'mailto'],
+  allowedSchemesByTag: {
+    img: ['http', 'https'],
+  },
   allowProtocolRelative: false,
   disallowedTagsMode: 'discard',
   transformTags: {

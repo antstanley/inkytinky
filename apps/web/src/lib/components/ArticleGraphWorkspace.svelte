@@ -133,11 +133,13 @@
     // Keep the SSR-rendered article visible until the Web Worker index finishes hydrating
     // (unless the user explicitly triggered a reload).
     if (hasSsrDoc && !hydrated && tick === 0) {
+      clientLoadError = null;
       loadingDoc = false;
       return;
     }
 
     if (stage === 'loading_manifest' && !hasSsrDoc) {
+      clientLoadError = null;
       loadingDoc = true;
       return;
     }

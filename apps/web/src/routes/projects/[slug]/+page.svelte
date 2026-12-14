@@ -70,6 +70,8 @@
     const controller = new AbortController();
     let timerId: ReturnType<typeof setTimeout> | null = null;
     let consecutivePollFailures = 0;
+    polledDetail = null;
+    polledSlug = null;
     clientErrorMessage = null;
     pollErrorMessage = null;
 
@@ -151,6 +153,9 @@
 
     // Keep the SSR-rendered report visible until the browser search index is ready to verify BLAKE3.
     if (hasSsrDoc && !indexReady) {
+      hydratedDoc = null;
+      hydratedDocPath = null;
+      clientDocError = null;
       docLoading = false;
       return;
     }

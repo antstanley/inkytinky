@@ -129,7 +129,7 @@ export class CdnConstruct extends Construct {
             functionName: `inkling-forward-host-${config.envName}`,
             runtime: FunctionRuntime.JS_2_0,
             code: FunctionCode.fromInline(
-              "function handler(e){var r=e.request;if(r.headers.host&&r.headers.host.value){r.headers['x-forwarded-host']={value:r.headers.host.value};}return r;}",
+              "function handler(e){var r=e.request;if(r.headers.host&&r.headers.host.value){r.headers['x-forwarded-host']={value:r.headers.host.value};}else{delete r.headers['x-forwarded-host'];}return r;}",
             ),
             comment:
               'Forwards public CloudFront Host in x-forwarded-host when no custom domain ORIGIN is configured',

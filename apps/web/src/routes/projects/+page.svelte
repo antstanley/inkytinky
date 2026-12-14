@@ -93,6 +93,7 @@
       currentKey === data.initialFilterKey &&
       (data.initialResponse !== null || data.initialError !== null)
     ) {
+      clientError = null;
       loading = false;
       return;
     }

@@ -473,7 +473,7 @@ describe('AWS Lambda Web Function SSR topology and least-privilege IAM', () => {
         MaxConcurrencyPerEnvironment: 64,
         EnvironmentVariables: Match.objectLike({
           AWS_LAMBDA_NODEJS_ENTRYPOINT: 'index.js',
-          PROTOCOL_HEADER: 'cloudfront-forwarded-proto',
+          PROTOCOL_HEADER: Match.absent(),
           HOST_HEADER: 'x-forwarded-host',
           ORIGIN_VERIFY_SECRET_ARN:
             'arn:aws:secretsmanager:us-east-1:123456789012:secret:origin-verify-xyz',
@@ -573,6 +573,18 @@ describe('parsePortalStackConfig validation bounds', () => {
     expect(() =>
       parsePortalStackConfig({
         ...validInput,
+        webFunctionS3Bucket: 'inkling-web-ssr-artifacts-123456789012-us-east-1',
+      }),
+    ).toThrow();
+    expect(() =>
+      parsePortalStackConfig({
+        ...validInput,
+        webFunctionS3Key: 'web-ssr/dev/web-ssr-0123456789abcdef.zip',
+      }),
+    ).toThrow();
+    expect(() =>
+      parsePortalStackConfig({
+        ...validInput,
         domainName: 'other.org',
         hostedZoneId: 'Z1234567890ABC',
         hostedZoneName: 'example.dev',
@@ -652,6 +664,8 @@ describe('PortalStack custom domain, ACM certificate, and Route 53 aliases', () 
       ServiceConfig: Match.objectLike({
         EnvironmentVariables: Match.objectLike({
           ORIGIN: 'https://staging.example.dev',
+          PROTOCOL_HEADER: Match.absent(),
+          HOST_HEADER: Match.absent(),
         }),
       }),
     });
@@ -686,6 +700,8 @@ describe('PortalStack custom domain, ACM certificate, and Route 53 aliases', () 
       ServiceConfig: Match.objectLike({
         EnvironmentVariables: Match.objectLike({
           ORIGIN: 'https://example.dev',
+          PROTOCOL_HEADER: Match.absent(),
+          HOST_HEADER: Match.absent(),
         }),
       }),
     });

@@ -40,21 +40,29 @@ if [[ -f "$CLIENT_DIR/service-worker.js" ]]; then
     --content-type "application/javascript; charset=utf-8"
 fi
 
-echo "[3/4] Pruning retired static client assets ..."
-aws s3 sync "$CLIENT_DIR/_app/immutable/" "s3://$WEB_BUCKET/_app/immutable/" \
-  --delete \
-  --size-only \
-  --cache-control "public, max-age=31536000, immutable"
+echo "[3/4] Invalidating CloudFront service worker, OG cards, and cached SSR routes ..."
+aws cloudfront create-invalidation \
+  --distribution-id "$DIST_ID" \
+  --paths \
+    "/service-worker.js" \
+    "/og/*" \
+    "/" \
+    "/projects" \
+    "/projects/*" \
+    "/doc/*" \
+    "/graph" \
+    "/graph/*" \
+    "/relations" \
+    "/relations/*" \
+    "/search" \
+    "/status" >/dev/null
+
+echo "[4/4] Pruning retired OG cards (keeping content-hashed _app/immutable/ chunks additive) ..."
 if [[ -d "$CLIENT_DIR/og" ]]; then
   aws s3 sync "$CLIENT_DIR/og/" "s3://$WEB_BUCKET/og/" \
     --delete \
     --size-only \
     --cache-control "public, max-age=86400"
 fi
-
-echo "[4/4] Invalidating CloudFront service worker, OG cards, and cached SSR pages ..."
-aws cloudfront create-invalidation \
-  --distribution-id "$DIST_ID" \
-  --paths "/service-worker.js" "/og/*" "/" "/projects" "/projects/*" >/dev/null
 
 echo "Static client asset deployment complete."

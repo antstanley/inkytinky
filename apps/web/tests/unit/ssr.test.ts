@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vite-plus/test';
 import type { ProjectDetailResponse } from '#lib/schemas.ts';
-import { extractMarkdownOgExcerpt, formatProjectOgDescription } from '#lib/seo/og.ts';
+import {
+  extractMarkdownOgExcerpt,
+  formatProjectOgDescription,
+  resolveOpenGraphForPath,
+} from '#lib/seo/og.ts';
 import { serverGetProject, serverLoadDocument } from '#lib/server/backend.ts';
 import { renderServerMarkdownDocument } from '#lib/server/markdown.ts';
 
@@ -46,21 +50,28 @@ describe('SSR Open Graph metadata helpers and server-side Markdown sanitization'
     expect(pending).toContain('assessing');
   });
 
-  it('extracts clean plain-text OG excerpts from Markdown prose while skipping headings and code fences', () => {
+  it('extracts clean plain-text OG excerpts from Markdown prose while skipping multi-paragraph code fences, images, and raw HTML', () => {
     const md = [
       '# Title Heading',
       '',
       '```rust',
       'fn ignored() {}',
+      '',
+      'fn still_inside_fence_with_long_name_that_must_never_leak() {}',
       '```',
       '',
-      'See [KV Cartridges](../article/inkling-ikv.md) for **fast** sparse paging benchmarks[^f1].',
+      '![Mascot](https://inkytinky.dev/og/home.png)',
+      '',
+      'See [KV Cartridges](../article/inkling-ikv.md) for **fast** <span>sparse</span> paging benchmarks[^f1].',
       '',
       '[^f1]: Citation.',
     ].join('\n');
 
     expect(extractMarkdownOgExcerpt(md)).toBe(
       'See KV Cartridges for fast sparse paging benchmarks.',
+    );
+    expect(resolveOpenGraphForPath('///', 'https://inkytinky.dev').canonicalUrl).toBe(
+      'https://inkytinky.dev/',
     );
   });
 
@@ -71,14 +82,20 @@ describe('SSR Open Graph metadata helpers and server-side Markdown sanitization'
 <script>globalThis.__xss = 1;</script>
 <iframe src="https://evil.example"></iframe>
 <img src="x" onerror="alert(1)" alt="bad" />
+<img src="mailto:bad@example.com" alt="bad-scheme" />
 <a href="javascript:alert(1)">evil</a>
+<a href="//evil.example/phish">proto-relative</a>
 
 [Sibling](../github/erisinky.md#bench)
 [External](https://arxiv.org/abs/2510.12872)
 
+Claim with footnote.[^f1]
+
 | Engine | Tok/s |
 |---|---|
 | erisinky | 63 |
+
+[^f1]: Supporting citation.
 `;
 
     const rendered = renderServerMarkdownDocument(hostileMd, 'notes/article/inkling-ikv.md');
@@ -86,8 +103,12 @@ describe('SSR Open Graph metadata helpers and server-side Markdown sanitization'
     expect(rendered.html).not.toContain('<iframe');
     expect(rendered.html).not.toContain('onerror');
     expect(rendered.html).not.toContain('javascript:');
+    expect(rendered.html).not.toContain('mailto:bad@example.com');
+    expect(rendered.html).not.toContain('//evil.example');
     expect(rendered.html).toContain('href="/doc/notes/github/erisinky.md#bench"');
     expect(rendered.html).toContain('rel="noopener noreferrer"');
+    expect(rendered.html).toContain('data-footnotes');
+    expect(rendered.html).toContain('data-footnote-ref');
     expect(rendered.html).toContain('<div class="table-wrap" tabindex="0">');
     expect(rendered.headings).toEqual([
       { id: 'benchmark-report', level: 1, text: 'Benchmark Report' },
@@ -159,6 +180,42 @@ describe('SSR Open Graph metadata helpers and server-side Markdown sanitization'
     expect(missingRes.ok).toBe(false);
     if (!missingRes.ok) {
       expect(missingRes.error.code).toBe('not_found');
+    }
+  });
+
+  it('returns typed upstream_error instead of throwing when signed corpus body read aborts', async () => {
+    const abortingFetch: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/api/v1/documents/presign')) {
+        return new Response(
+          JSON.stringify({
+            path: 'notes/article/inkling-ikv.md',
+            url: 'https://inkytinky.dev/corpus/notes/article/inkling-ikv.md?sig=abc',
+            expires_at: '2026-12-14T12:00:00Z',
+            ttl_seconds: 300,
+            content_length: 96,
+            etag: 'etag-xyz',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      const brokenStream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(new DOMException('timed out', 'TimeoutError'));
+        },
+      });
+      return new Response(brokenStream, { status: 200 });
+    };
+
+    const res = await serverLoadDocument('notes/article/inkling-ikv.md', {
+      fetch: abortingFetch,
+      apiOrigin: 'https://api.example.internal',
+      originVerifyHeader: 'tok',
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error.code).toBe('upstream_error');
+      expect(res.error.message).toContain('body read failed');
     }
   });
 });

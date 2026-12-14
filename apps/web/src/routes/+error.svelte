@@ -12,6 +12,10 @@
   description={message}
 />
 
+<svelte:head>
+  <meta name="robots" content="noindex" />
+</svelte:head>
+
 <section class="error-card" role="alert">
   <p class="eyebrow" aria-hidden="true">├─ HTTP {status}</p>
   <h1>

@@ -1,3 +1,4 @@
+import { error } from '@sveltejs/kit';
 import { serverLoadDocument } from '#lib/server/backend.ts';
 import type { PageServerLoad } from './$types';
 
@@ -15,6 +16,12 @@ export const load: PageServerLoad = async ({ params, setHeaders }) => {
   }
 
   setHeaders({ 'cache-control': 'no-store' });
+  if (res.error.code === 'not_found') {
+    error(404, res.error.message);
+  }
+  if (res.error.code === 'invalid_path') {
+    error(400, res.error.message);
+  }
   return {
     docTitle: undefined as string | undefined,
     docDescription: undefined as string | undefined,

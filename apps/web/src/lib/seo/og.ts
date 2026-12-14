@@ -265,7 +265,8 @@ function normalizePathname(rawPath: string): string {
   }
   const withoutQuery = trimmed.split(/[?#]/, 1)[0] ?? '/';
   const withSlash = withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`;
-  return withSlash.length > 1 ? withSlash.replace(/\/+$/, '') : '/';
+  const stripped = withSlash.replace(/\/+$/, '');
+  return stripped.length > 0 ? stripped : '/';
 }
 
 /** Formats a repository slug (`github-eriskii-erisinky`) into a clean display label. */
@@ -449,14 +450,40 @@ export function formatProjectOgDescription(project: ProjectDetailResponse['proje
  * an explicit frontmatter `description`.
  */
 export function extractMarkdownOgExcerpt(markdownBody: string): string | undefined {
-  const blocks = markdownBody.split(/\r?\n\s*\r?\n/);
+  // Strip fenced code blocks (including multi-paragraph blocks with blank lines) before chunking.
+  const withoutFences: string[] = [];
+  let activeFence: { readonly char: '`' | '~'; readonly len: number } | null = null;
+  for (const line of markdownBody.split(/\r?\n/)) {
+    const trimmedLine = line.trimStart();
+    if (activeFence === null) {
+      const open = trimmedLine.match(/^(`{3,}|~{3,})/);
+      if (open !== null && open[1] !== undefined) {
+        activeFence = {
+          char: open[1][0] as '`' | '~',
+          len: open[1].length,
+        };
+        continue;
+      }
+      withoutFences.push(line);
+    } else {
+      const close = trimmedLine.match(/^(`{3,}|~{3,})\s*$/);
+      if (
+        close !== null &&
+        close[1] !== undefined &&
+        close[1][0] === activeFence.char &&
+        close[1].length >= activeFence.len
+      ) {
+        activeFence = null;
+      }
+    }
+  }
+
+  const blocks = withoutFences.join('\n').split(/\n\s*\n/);
   for (const rawBlock of blocks) {
     const trimmed = rawBlock.trim();
     if (
       trimmed.length === 0 ||
       trimmed.startsWith('#') ||
-      trimmed.startsWith('```') ||
-      trimmed.startsWith('~~~') ||
       trimmed.startsWith('|') ||
       trimmed.startsWith('>') ||
       trimmed.startsWith('---') ||
@@ -465,8 +492,10 @@ export function extractMarkdownOgExcerpt(markdownBody: string): string | undefin
       continue;
     }
     const plain = trimmed
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, '')
       .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
       .replace(/\[\^[^\]]+\]/g, '')
+      .replace(/<[^>]+>/g, '')
       .replace(/[`*_~]/g, '')
       .replace(/\s+/g, ' ')
       .trim();

@@ -73,6 +73,7 @@
     const targetArch = selectedArch;
     // Skip redundant initial fetch when SSR already provided data for the active architecture filter.
     if (targetArch === initialMatrixArch && (initialMatrix !== null || initialMatrixError !== null)) {
+      clientError = null;
       loading = false;
       return;
     }

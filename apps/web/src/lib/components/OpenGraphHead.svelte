@@ -48,7 +48,9 @@
   <meta property="og:description" content={meta.description} />
   <meta property="og:url" content={meta.canonicalUrl} />
   <meta property="og:image" content={meta.imageUrl} />
-  <meta property="og:image:secure_url" content={meta.imageUrl} />
+  {#if meta.imageUrl.startsWith('https://')}
+    <meta property="og:image:secure_url" content={meta.imageUrl} />
+  {/if}
   <meta property="og:image:type" content="image/png" />
   <meta property="og:image:width" content={String(meta.imageWidth)} />
   <meta property="og:image:height" content={String(meta.imageHeight)} />
