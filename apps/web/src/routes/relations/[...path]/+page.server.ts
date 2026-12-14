@@ -10,8 +10,10 @@ export const load: PageServerLoad = async ({ params, setHeaders }) => {
       'cache-control': 'public, max-age=0, s-maxage=60, stale-while-revalidate=300',
     });
     return {
+      docPath: res.value.path as string | undefined,
       docTitle: res.value.frontmatter?.title ?? undefined,
       docDescription: res.value.ogExcerpt,
+      docHash: res.value.verification.computed_hash.replace(/^blake3:/, '').slice(0, 10),
     };
   }
 
@@ -23,7 +25,9 @@ export const load: PageServerLoad = async ({ params, setHeaders }) => {
     error(400, res.error.message);
   }
   return {
+    docPath: undefined as string | undefined,
     docTitle: undefined as string | undefined,
     docDescription: undefined as string | undefined,
+    docHash: undefined as string | undefined,
   };
 };

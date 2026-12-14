@@ -129,6 +129,22 @@ describe('PortalStack CDK topology and security boundaries', () => {
             ViewerProtocolPolicy: 'redirect-to-https',
           }),
           Match.objectLike({
+            PathPattern: '/og/projects/*',
+            ViewerProtocolPolicy: 'redirect-to-https',
+            AllowedMethods: ['GET', 'HEAD'],
+            CachePolicyId: { Ref: Match.stringLikeRegexp('^CdnSsrOgImageCachePolicy') },
+            OriginRequestPolicyId: 'b689b0a8-53d0-40ab-baf2-68738e2966ac',
+            FunctionAssociations: [Match.objectLike({ EventType: 'viewer-request' })],
+          }),
+          Match.objectLike({
+            PathPattern: '/og/doc/*',
+            ViewerProtocolPolicy: 'redirect-to-https',
+            AllowedMethods: ['GET', 'HEAD'],
+            CachePolicyId: { Ref: Match.stringLikeRegexp('^CdnSsrOgImageCachePolicy') },
+            OriginRequestPolicyId: 'b689b0a8-53d0-40ab-baf2-68738e2966ac',
+            FunctionAssociations: [Match.objectLike({ EventType: 'viewer-request' })],
+          }),
+          Match.objectLike({
             PathPattern: '/og/*',
             ViewerProtocolPolicy: 'redirect-to-https',
           }),
@@ -184,6 +200,24 @@ describe('PortalStack CDK topology and security boundaries', () => {
           },
           EnableAcceptEncodingGzip: true,
           EnableAcceptEncodingBrotli: true,
+        }),
+      },
+    });
+
+    // Dynamic OG PNG cache policy honors origin Cache-Control up to 24h, keys only on ?v=, and skips re-compression.
+    template.hasResourceProperties('AWS::CloudFront::CachePolicy', {
+      CachePolicyConfig: {
+        Name: 'inkling-ssr-og-image-dev',
+        MinTTL: 0,
+        DefaultTTL: 0,
+        MaxTTL: 86_400,
+        ParametersInCacheKeyAndForwardedToOrigin: Match.objectLike({
+          QueryStringsConfig: {
+            QueryStringBehavior: 'whitelist',
+            QueryStrings: ['v'],
+          },
+          EnableAcceptEncodingGzip: false,
+          EnableAcceptEncodingBrotli: false,
         }),
       },
     });

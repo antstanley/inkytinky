@@ -8,6 +8,12 @@ fi
 
 BASE_URL="${1%/}"
 SAMPLE_PATH="${2:-notes/article/inkling-ikv.md}"
+ENCODED_SAMPLE_PATH="$(python3 - "$SAMPLE_PATH" <<'PY'
+import sys
+from urllib.parse import quote
+print("/".join(quote(seg, safe="") for seg in sys.argv[1].split("/")))
+PY
+)"
 ALLOW_UNPOPULATED_CORPUS="${ALLOW_UNPOPULATED_CORPUS:-false}"
 
 wait_for_status() {
@@ -46,7 +52,8 @@ retry_curl() {
 
 HOME_HTML_FILE="$(mktemp)"
 STATUS_BODY_FILE="$(mktemp)"
-trap 'rm -f "$HOME_HTML_FILE" "$STATUS_BODY_FILE"' EXIT
+DOC_OG_PNG_FILE="$(mktemp)"
+trap 'rm -f "$HOME_HTML_FILE" "$STATUS_BODY_FILE" "$DOC_OG_PNG_FILE"' EXIT
 
 echo "[1/7] Checking SSR routes GET $BASE_URL/ and GET $BASE_URL/projects ..."
 HOME_STATUS="$(wait_for_status "$BASE_URL/" "200" 12 || true)"
@@ -128,20 +135,35 @@ else
 fi
 
 if [[ "$CORPUS_READY" == "true" ]]; then
-  echo "[5/7] Checking GET $BASE_URL/index/manifest.osnm and SSR /doc/$SAMPLE_PATH ..."
+  echo "[5/7] Checking GET $BASE_URL/index/manifest.osnm, SSR /doc/$SAMPLE_PATH, and dynamic OG PNG ..."
   MANIFEST_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/index/manifest.osnm" || echo "000")"
-  DOC_STATUS="$(wait_for_status "$BASE_URL/doc/$SAMPLE_PATH" "200" 6 || true)"
-  if [[ "$MANIFEST_STATUS" != "200" || "$DOC_STATUS" != "200" ]]; then
-    echo "error: expected 200 for /index/manifest.osnm ($MANIFEST_STATUS) and /doc/$SAMPLE_PATH ($DOC_STATUS)" >&2
+  DOC_STATUS="$(wait_for_status "$BASE_URL/doc/$ENCODED_SAMPLE_PATH" "200" 6 || true)"
+  DOC_OG_STATUS="$(wait_for_status "$BASE_URL/og/doc/$ENCODED_SAMPLE_PATH.png" "200" 6 || true)"
+  if [[ "$MANIFEST_STATUS" != "200" || "$DOC_STATUS" != "200" || "$DOC_OG_STATUS" != "200" ]]; then
+    echo "error: expected 200 for /index/manifest.osnm ($MANIFEST_STATUS), /doc/$SAMPLE_PATH ($DOC_STATUS), and /og/doc/$SAMPLE_PATH.png ($DOC_OG_STATUS)" >&2
     exit 1
   fi
-  echo "  OK: HTTP 200 on manifest and SSR /doc/$SAMPLE_PATH"
+  DOC_OG_CONTENT_TYPE="$(curl -fsS -o "$DOC_OG_PNG_FILE" -w '%{content_type}' "$BASE_URL/og/doc/$ENCODED_SAMPLE_PATH.png")"
+  if [[ "$DOC_OG_CONTENT_TYPE" != image/png* ]]; then
+    echo "error: expected Content-Type image/png for /og/doc/$SAMPLE_PATH.png, got '$DOC_OG_CONTENT_TYPE'" >&2
+    exit 1
+  fi
+  python3 - "$DOC_OG_PNG_FILE" <<'PY'
+import struct, sys
+with open(sys.argv[1], "rb") as fh:
+    data = fh.read()
+assert len(data) >= 24, f"OG PNG too small ({len(data)} bytes)"
+assert data[:8] == b"\x89PNG\r\n\x1a\n", "OG response is not a valid PNG signature"
+width, height = struct.unpack(">II", data[16:24])
+assert (width, height) == (1200, 630), f"expected 1200x630 PNG, got {width}x{height}"
+PY
+  echo "  OK: HTTP 200 on manifest, SSR /doc/$SAMPLE_PATH, and dynamic /og/doc/$SAMPLE_PATH.png (1200x630 image/png)"
 else
   echo "[5/7] Skipping /index/manifest.osnm and /doc/$SAMPLE_PATH check (corpus not yet synced)."
 fi
 
 echo "[6/7] Verifying unsigned GET $BASE_URL/corpus/$SAMPLE_PATH is denied (HTTP 403) ..."
-UNSIGNED_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/corpus/$SAMPLE_PATH" || echo "000")"
+UNSIGNED_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/corpus/$ENCODED_SAMPLE_PATH" || echo "000")"
 if [[ "$UNSIGNED_STATUS" != "403" ]]; then
   echo "error: expected 403 for unsigned /corpus/*, got $UNSIGNED_STATUS" >&2
   exit 1

@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = resolve(SCRIPT_DIR, '..');
 const BUILD_DIR = join(WEB_DIR, 'build');
+const OG_ASSETS_SRC_DIR = join(WEB_DIR, 'src', 'lib', 'server', 'og-assets');
 const OUT_DIR = join(WEB_DIR, 'dist-lambda');
 const ZIP_PATH = join(WEB_DIR, 'dist-lambda.zip');
 const META_PATH = join(WEB_DIR, 'dist-lambda.json');
@@ -40,7 +41,10 @@ if (!existsSync(join(BUILD_DIR, 'handler.js'))) {
 
 const LAMBDA_SERVER_INDEX_JS = `import http from 'node:http';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 import { handler } from './build/handler.js';
+
+process.env.OG_ASSETS_DIR ??= fileURLToPath(new URL('./og-assets', import.meta.url));
 
 function parseListenTarget() {
   const rawEndpoint = process.env.AWS_LAMBDA_HTTP_ENDPOINT?.trim();
@@ -235,6 +239,54 @@ cpSync(BUILD_DIR, join(OUT_DIR, 'build'), {
   filter: (srcPath) => !srcPath.endsWith('.map'),
 });
 
+// Copy server-side OG rendering assets (Nordwand Mono + Inter TTF fonts & pre-rendered mascot PNGs).
+const REQUIRED_OG_FONTS = [
+  'NordwandMono-Bold.ttf',
+  'NordwandMono-Medium.ttf',
+  'NordwandMono-Regular.ttf',
+  'Inter-Regular.ttf',
+  'Inter-Medium.ttf',
+];
+const REQUIRED_OG_MASCOTS = [
+  'tokyo',
+  'lagos',
+  'delhi',
+  'rio',
+  'london',
+  'shanghai',
+  'sydney',
+  'cdmx',
+  'nairobi',
+  'istanbul',
+];
+for (const fontFile of REQUIRED_OG_FONTS) {
+  if (!existsSync(join(OG_ASSETS_SRC_DIR, 'fonts', fontFile))) {
+    console.error(`error: missing OG font asset ${join(OG_ASSETS_SRC_DIR, 'fonts', fontFile)}`);
+    process.exit(1);
+  }
+}
+for (const mascotId of REQUIRED_OG_MASCOTS) {
+  if (!existsSync(join(OG_ASSETS_SRC_DIR, 'mascots', `${mascotId}.png`))) {
+    console.error(
+      `error: missing OG mascot panel ${join(OG_ASSETS_SRC_DIR, 'mascots', `${mascotId}.png`)}`,
+    );
+    process.exit(1);
+  }
+}
+cpSync(OG_ASSETS_SRC_DIR, join(OUT_DIR, 'og-assets'), { recursive: true });
+
+const packagedResvgWasmPath = join(
+  OUT_DIR,
+  'node_modules',
+  '@resvg',
+  'resvg-wasm',
+  'index_bg.wasm',
+);
+if (!existsSync(packagedResvgWasmPath)) {
+  console.error(`error: missing packaged @resvg/resvg-wasm binary at ${packagedResvgWasmPath}`);
+  process.exit(1);
+}
+
 writeFileSync(
   join(OUT_DIR, 'package.json'),
   `${JSON.stringify({ name: 'inkytinky-web-ssr', private: true, type: 'module' }, null, 2)}\n`,
@@ -242,22 +294,76 @@ writeFileSync(
 );
 writeFileSync(join(OUT_DIR, 'index.js'), LAMBDA_SERVER_INDEX_JS, 'utf8');
 
-// Verify all SSR server entry modules load cleanly under `--no-experimental-require-module`
-// (matching AWS Lambda Web Functions `nodejs24.x` runtime constraints).
+// Verify all SSR server entry modules and dynamic OG endpoints load cleanly and render a real
+// 1200x630 PNG from `dist-lambda` under `--no-experimental-require-module` (matching AWS Lambda
+// Web Functions `nodejs24.x` constraints).
 execFileSync(
   process.execPath,
   [
     '--no-experimental-require-module',
     '--input-type=module',
     '-e',
-    `import { handler } from ${JSON.stringify(join(OUT_DIR, 'build', 'handler.js'))};
+    `import { createRequire } from 'node:module';
+     const outDir = ${JSON.stringify(OUT_DIR)};
+     process.env.OG_ASSETS_DIR = ${JSON.stringify(join(OUT_DIR, 'og-assets'))};
+     process.env.API_ORIGIN = 'http://127.0.0.1:1';
+     process.env.ORIGIN_VERIFY_HEADER_VALUE = 'package-sanity-check';
+     const reqFromBundle = createRequire(${JSON.stringify(join(OUT_DIR, 'build', 'handler.js'))});
+     const resolvedWasm = reqFromBundle.resolve('@resvg/resvg-wasm/index_bg.wasm');
+     if (!resolvedWasm.startsWith(outDir)) {
+       throw new Error('Expected @resvg/resvg-wasm/index_bg.wasm inside dist-lambda, got: ' + resolvedWasm);
+     }
+     import { handler } from ${JSON.stringify(join(OUT_DIR, 'build', 'handler.js'))};
      import * as projectPage from ${JSON.stringify(join(OUT_DIR, 'build', 'server', 'entries', 'pages', 'projects', '_slug_', '_page.server.ts.js'))};
      import * as docPage from ${JSON.stringify(join(OUT_DIR, 'build', 'server', 'entries', 'pages', 'doc', '_...path_', '_page.server.ts.js'))};
-     if (typeof handler !== 'function' || typeof projectPage.load !== 'function' || typeof docPage.load !== 'function') {
-       throw new Error('Packaged SSR handler or route loaders failed sanity check');
+     import * as projectOg from ${JSON.stringify(join(OUT_DIR, 'build', 'server', 'entries', 'endpoints', 'og', 'projects', '_slug_.png', '_server.ts.js'))};
+     import * as docOg from ${JSON.stringify(join(OUT_DIR, 'build', 'server', 'entries', 'endpoints', 'og', 'doc', '_...path_', '_server.ts.js'))};
+     if (
+       typeof handler !== 'function' ||
+       typeof projectPage.load !== 'function' ||
+       typeof docPage.load !== 'function' ||
+       typeof projectOg.GET !== 'function' ||
+       typeof docOg.GET !== 'function'
+     ) {
+       throw new Error('Packaged SSR handler, route loaders, or OG image endpoints failed sanity check');
+     }
+     globalThis.fetch = async () => new Response(JSON.stringify({
+       project: {
+         slug: 'github-eriskii-erisinky',
+         display_name: 'eriskii/erisinky',
+         summary: 'High-speed Metal and CUDA inference engine for Inkling 2 Mini.',
+         forge: 'github',
+         canonical_repo_url: 'https://github.com/eriskii/erisinky',
+         clone_url: 'https://github.com/eriskii/erisinky.git',
+         status: 'ready',
+         architectures: ['metal', 'cuda'],
+         techniques: [],
+         features: [],
+         methods: [],
+         research_refs: [],
+         primary_language: 'Rust',
+         license: 'MIT',
+         submitted_at: '2026-12-10T00:00:00Z',
+         updated_at: '2026-12-12T00:00:00Z',
+         assessment_count: 1,
+       },
+       recent_runs: [],
+     }), { status: 200, headers: { 'content-type': 'application/json' } });
+     const ogRes = await projectOg.GET({ params: { slug: 'github-eriskii-erisinky' } });
+     if (ogRes.status !== 200 || ogRes.headers.get('content-type') !== 'image/png') {
+       throw new Error('Unexpected packaged OG PNG response: ' + ogRes.status + ' ' + ogRes.headers.get('content-type'));
+     }
+     const pngBuf = Buffer.from(await ogRes.arrayBuffer());
+     if (
+       pngBuf.length < 10000 ||
+       pngBuf.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' ||
+       pngBuf.readUInt32BE(16) !== 1200 ||
+       pngBuf.readUInt32BE(20) !== 630
+     ) {
+       throw new Error('Packaged dynamic OG endpoint returned invalid PNG payload');
      }`,
   ],
-  { stdio: 'inherit' },
+  { cwd: OUT_DIR, stdio: 'inherit' },
 );
 
 // Package a zip archive (`dist-lambda.zip`) and content-hash metadata (`dist-lambda.json`)

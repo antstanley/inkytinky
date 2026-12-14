@@ -1,12 +1,22 @@
 import { describe, expect, it } from 'vite-plus/test';
 import type { ProjectDetailResponse } from '#lib/schemas.ts';
 import {
+  buildNoteOgImagePath,
+  buildProjectOgImagePath,
+  computeOgVersionToken,
   extractMarkdownOgExcerpt,
   formatProjectOgDescription,
+  resolveNoteMascotSeed,
   resolveOpenGraphForPath,
 } from '#lib/seo/og.ts';
 import { serverGetProject, serverLoadDocument } from '#lib/server/backend.ts';
 import { renderServerMarkdownDocument } from '#lib/server/markdown.ts';
+import {
+  buildDynamicOgSvg,
+  buildNoteOgCardInput,
+  buildProjectOgCardInput,
+  renderDynamicOgPng,
+} from '#lib/server/og-image.ts';
 
 function sampleProject(
   overrides: Partial<ProjectDetailResponse['project']> = {},
@@ -217,5 +227,155 @@ Claim with footnote.[^f1]
       expect(res.error.code).toBe('upstream_error');
       expect(res.error.message).toContain('body read failed');
     }
+  });
+});
+
+describe('dynamic 1200x630 Open Graph PNG renderer', () => {
+  it('builds cache-busted project & note OG image paths and matches project/note mascot seeds', () => {
+    const version = computeOgVersionToken(['ready', '2026-12-14T10:00:00Z', 'erisinky']);
+    expect(version).toMatch(/^[0-9a-f]{8}$/);
+    expect(buildProjectOgImagePath('github-eriskii-erisinky', version)).toBe(
+      `/og/projects/github-eriskii-erisinky.png?v=${version}`,
+    );
+    expect(buildNoteOgImagePath('notes/article/inkling-ikv.md', 'abcdef1234')).toBe(
+      '/og/doc/notes/article/inkling-ikv.md.png?v=abcdef1234',
+    );
+    expect(resolveNoteMascotSeed('notes/projects/github-eriskii-erisinky.md')).toBe(
+      'github-eriskii-erisinky',
+    );
+    expect(resolveNoteMascotSeed('notes/article/inkling-ikv.md')).toBe(
+      'notes/article/inkling-ikv.md',
+    );
+  });
+
+  it('XML-escapes untrusted title/description/mascotHref and strips control/non-character/lone-surrogate code points', async () => {
+    const svg = buildDynamicOgSvg(
+      {
+        mascotId: 'tokyo',
+        kicker: 'PROJECT ASSESSMENT',
+        routeChip: 'GitHub · 🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀',
+        title: 'evil <script> & "quote"\u0000\uD800\uFFFE\uFFFF',
+        description: 'Safe & <img src=x onerror=alert(1)> description',
+        footerItems: ['Rust', 'MIT'],
+      },
+      'mascot.png?a=1&b="2"',
+    );
+    expect(svg).not.toContain('<script>');
+    expect(svg).not.toContain('<img ');
+    expect(svg).not.toContain('\u0000');
+    expect(svg).not.toContain('\uD800');
+    expect(svg).not.toContain('\uFFFE');
+    expect(svg).not.toContain('\uFFFF');
+    expect(svg).toContain('&lt;script&gt;');
+    expect(svg).toContain('&amp;');
+    expect(svg).toContain('href="mascot.png?a=1&amp;b=&quot;2&quot;"');
+    // No dangling UTF-16 surrogates anywhere in the generated SVG.
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(svg)).toBe(
+      false,
+    );
+
+    // Short title legitimately ending with `…` stays at 52px rather than falsely shrinking.
+    const ellipsisTitleSvg = buildDynamicOgSvg({
+      mascotId: 'tokyo',
+      kicker: 'RESEARCH NOTE',
+      routeChip: 'notes/article',
+      title: 'Loading…',
+      description: 'Short description.',
+      footerItems: ['OKF v0.2'],
+    });
+    expect(ellipsisTitleSvg).toContain('font-size="52"');
+
+    // Non-characters and lone surrogates still rasterize cleanly to a valid 1200x630 PNG.
+    const png = Buffer.from(
+      await renderDynamicOgPng({
+        mascotId: 'tokyo',
+        kicker: 'PROJECT ASSESSMENT',
+        routeChip: 'GitHub · 🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀',
+        title: 'Title \uD800 \uFFFE 🚀',
+        description: 'Desc \uFFFF \uDC00 test.',
+        footerItems: ['Rust 🚀'],
+      }),
+    );
+    expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect(png.readUInt32BE(16)).toBe(1200);
+    expect(png.readUInt32BE(20)).toBe(630);
+  });
+
+  it('guards empty, double-encoded, and invalid dynamic OG paths in og.ts helpers', () => {
+    expect(buildProjectOgImagePath('')).toBe('/og/project-detail.png');
+    expect(buildNoteOgImagePath('///')).toBe('/og/doc.png');
+
+    // Already percent-encoded paths are never double-encoded.
+    const encodedDoc = resolveOpenGraphForPath(
+      '/doc/notes/article/my%20note.md',
+      'https://inkytinky.dev',
+    );
+    expect(encodedDoc.imagePath).toBe('/og/doc/notes/article/my%20note.md.png');
+
+    // Invalid multi-segment project URLs and non-.md doc URLs fall back to static presets.
+    expect(resolveOpenGraphForPath('/projects/foo/bar', 'https://inkytinky.dev').imagePath).toBe(
+      '/og/project-detail.png',
+    );
+    expect(resolveOpenGraphForPath('/doc/not-markdown', 'https://inkytinky.dev').imagePath).toBe(
+      '/og/doc.png',
+    );
+    expect(resolveOpenGraphForPath('/graph', 'https://inkytinky.dev').imagePath).toBe(
+      '/og/graph.png',
+    );
+    expect(resolveOpenGraphForPath('/relations', 'https://inkytinky.dev').imagePath).toBe(
+      '/og/relations.png',
+    );
+  });
+
+  it('returns honest 400/404 no-store responses from dynamic OG endpoints for malformed slugs and paths', async () => {
+    const { GET: getProjectOg } =
+      await import('../../src/routes/og/projects/[slug].png/+server.ts');
+    const { GET: getDocOg } = await import('../../src/routes/og/doc/[...path]/+server.ts');
+
+    const badSlugRes = await getProjectOg({
+      params: { slug: 'INVALID_SLUG!' },
+    } as Parameters<typeof getProjectOg>[0]);
+    expect(badSlugRes.status).toBe(400);
+    expect(badSlugRes.headers.get('cache-control')).toBe('no-store');
+
+    const paddedSlugRes = await getProjectOg({
+      params: { slug: ' github-eriskii-erisinky ' },
+    } as Parameters<typeof getProjectOg>[0]);
+    expect(paddedSlugRes.status).toBe(400);
+    expect(paddedSlugRes.headers.get('cache-control')).toBe('no-store');
+
+    const badDocPathRes = await getDocOg({
+      params: { path: '../etc/passwd.md.png' },
+    } as Parameters<typeof getDocOg>[0]);
+    expect(badDocPathRes.status).toBe(400);
+    expect(badDocPathRes.headers.get('cache-control')).toBe('no-store');
+
+    const nonPngDocRes = await getDocOg({
+      params: { path: 'notes/article/inkling-ikv.md' },
+    } as Parameters<typeof getDocOg>[0]);
+    expect(nonPngDocRes.status).toBe(404);
+    expect(nonPngDocRes.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('renders valid 1200x630 PNG buffers for both project and note cards', async () => {
+    const projectCard = buildProjectOgCardInput(sampleProject());
+    const projPng = Buffer.from(await renderDynamicOgPng(projectCard));
+    expect(projPng.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect(projPng.readUInt32BE(16)).toBe(1200);
+    expect(projPng.readUInt32BE(20)).toBe(630);
+    expect(projPng.length).toBeGreaterThan(100_000);
+
+    const noteCard = buildNoteOgCardInput({
+      path: 'notes/article/inkling-ikv.md',
+      title: 'Pre-processed KV cartridges & sparse paging',
+      description: "Eris's report on reusing file-level KV caches in Inkling 2 Mini.",
+      frontmatterType: 'article',
+      tags: ['kv-cache'],
+    });
+    const notePng = Buffer.from(await renderDynamicOgPng(noteCard));
+    expect(notePng.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect(notePng.readUInt32BE(16)).toBe(1200);
+    expect(notePng.readUInt32BE(20)).toBe(630);
+    expect(notePng.length).toBeGreaterThan(100_000);
   });
 });

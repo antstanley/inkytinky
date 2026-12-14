@@ -17,6 +17,7 @@
     "@sveltejs/adapter-node",
     "@sveltejs/kit",
     "@sveltejs/vite-plugin-svelte",
+    "@fontsource/inter",
     "svelte-check"
   ]
 }

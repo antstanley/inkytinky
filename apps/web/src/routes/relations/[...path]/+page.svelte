@@ -14,6 +14,8 @@
     normalizeRelationEdges,
     type NormalizedRelationEdge,
   } from '#lib/search/helpers.ts';
+  import { pickDiverseMascotMeta } from '#lib/banner/pick.ts';
+  import { buildNoteOgImagePath, resolveNoteMascotSeed } from '#lib/seo/og.ts';
   import type { PageProps } from './$types';
 
   let { data }: PageProps = $props();
@@ -162,18 +164,43 @@
   let trustLabel = $derived(
     extractRecordLabel(activeSelectedItem?.trust, ['declared_trust_tier', 'tier', 'status']),
   );
+  let ssrDocMatches = $derived(data.docPath !== undefined && data.docPath === corpusPath);
+  let resolvedDocPath = $derived(
+    activeSelectedItem?.relative_path ?? (ssrDocMatches ? data.docPath : undefined),
+  );
+  let mascotSeed = $derived(corpusPath ? resolveNoteMascotSeed(corpusPath) : 'relations');
+  let ogDocTitle = $derived(
+    activeSelectedItem?.title ?? (ssrDocMatches ? data.docTitle : undefined) ?? corpusPath,
+  );
+  let ogDocDescription = $derived(
+    activeSelectedItem?.description ?? (ssrDocMatches ? data.docDescription : undefined),
+  );
+  let ogImagePath = $derived(
+    resolvedDocPath !== undefined
+      ? buildNoteOgImagePath(resolvedDocPath, ssrDocMatches ? data.docHash : undefined)
+      : undefined,
+  );
+  let ogImageAlt = $derived.by(() => {
+    if (resolvedDocPath === undefined) {
+      return undefined;
+    }
+    const mascot = pickDiverseMascotMeta(resolveNoteMascotSeed(resolvedDocPath));
+    return `${ogDocTitle} — inkytinky citation relations card featuring the ${mascot.name} cyberpunk ASCII mascot`;
+  });
 </script>
 
 <OpenGraphHead
   preset="relations"
-  title={`Relations: ${activeSelectedItem?.title ?? data.docTitle ?? corpusPath} · inkytinky`}
-  description={activeSelectedItem?.description ?? data.docDescription ?? undefined}
+  title={`Relations: ${ogDocTitle} · inkytinky`}
+  description={ogDocDescription}
+  imagePath={ogImagePath}
+  imageAlt={ogImageAlt}
 />
 
 <div class="relations-page">
   <header class="relations-toolbar">
     <div class="toolbar-brand">
-      <AsyncMascotArt seed={corpusPath || 'relations'} variant="avatar" />
+      <AsyncMascotArt seed={mascotSeed} variant="avatar" />
       <div class="toolbar-title">
         <h1>Authored citation relations</h1>
         <p class="toolbar-path">{corpusPath}</p>
@@ -278,7 +305,9 @@
 
       <section class="pane center-pane" aria-label="Selected document">
         <span class="center-eyebrow">Selected document</span>
-        <h2 class="center-title">{activeSelectedItem?.title ?? data.docTitle ?? corpusPath}</h2>
+        <h2 class="center-title">
+          {activeSelectedItem?.title ?? (ssrDocMatches ? data.docTitle : undefined) ?? corpusPath}
+        </h2>
         <p class="center-path">{corpusPath}</p>
         {#if activeSelectedItem?.description}
           <p class="center-desc">{activeSelectedItem.description}</p>

@@ -21,7 +21,12 @@
   import type { ProjectDetailResponse } from '#lib/schemas.ts';
   import { searchClient } from '#lib/search/client.svelte.ts';
   import { encodeCorpusRoutePath } from '#lib/search/helpers.ts';
-  import { formatProjectOgDescription } from '#lib/seo/og.ts';
+  import { pickDiverseMascotMeta } from '#lib/banner/pick.ts';
+  import {
+    buildProjectOgImagePath,
+    computeOgVersionToken,
+    formatProjectOgDescription,
+  } from '#lib/seo/og.ts';
   import type { PageProps } from './$types';
 
   let { data }: PageProps = $props();
@@ -42,7 +47,11 @@
   let docLoading = $state(false);
 
   let detail = $derived(
-    polledDetail !== null && polledSlug === slug ? polledDetail : data.detail,
+    polledDetail !== null && polledSlug === slug
+      ? polledDetail
+      : data.detail !== null && data.detail.project.slug === slug
+        ? data.detail
+        : null,
   );
   let errorMessage = $derived(clientErrorMessage ?? data.initialError);
   let activeCorpusPath = $derived(detail?.project.corpus_path);
@@ -202,13 +211,41 @@
   let ogDescription = $derived(
     detail ? formatProjectOgDescription(detail.project) : data.ogDescription,
   );
+  let ogImagePath = $derived.by(() => {
+    if (detail === null) {
+      return undefined;
+    }
+    const version = computeOgVersionToken([
+      detail.project.status,
+      detail.project.updated_at,
+      detail.project.display_name,
+      detail.project.summary,
+      detail.project.primary_language,
+      detail.project.license,
+      detail.project.architectures.join(','),
+    ]);
+    return buildProjectOgImagePath(detail.project.slug, version);
+  });
+  let ogImageAlt = $derived.by(() => {
+    if (detail === null) {
+      return undefined;
+    }
+    const mascot = pickDiverseMascotMeta(detail.project.slug);
+    return `${detail.project.display_name} — inkytinky project assessment card featuring the ${mascot.name} cyberpunk ASCII mascot`;
+  });
 
   function shortSha(sha: string | undefined): string {
     return sha !== undefined ? sha.slice(0, 12) : 'pending';
   }
 </script>
 
-<OpenGraphHead preset="project-detail" title={ogTitle} description={ogDescription} />
+<OpenGraphHead
+  preset="project-detail"
+  title={ogTitle}
+  description={ogDescription}
+  imagePath={ogImagePath}
+  imageAlt={ogImageAlt}
+/>
 
 <div class="project-detail-page">
   <nav class="breadcrumb" aria-label="Breadcrumb">

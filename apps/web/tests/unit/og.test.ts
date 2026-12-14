@@ -11,6 +11,16 @@ import { type OgCardKey, getOgPreset, resolveOpenGraphForPath } from '#lib/seo/o
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const STATIC_DIR = resolve(TEST_DIR, '..', '..', 'static');
+const MASCOT_OG_PANELS_DIR = resolve(
+  TEST_DIR,
+  '..',
+  '..',
+  'src',
+  'lib',
+  'server',
+  'og-assets',
+  'mascots',
+);
 
 const ALL_ROUTE_KEYS: readonly OgCardKey[] = [
   'home',
@@ -66,7 +76,9 @@ describe('Open Graph metadata registry and diverse mascot assets', () => {
     expect(proj.key).toBe('project-detail');
     expect(proj.ogType).toBe('article');
     expect(proj.title).toBe('eriskii/erisinky — Projects — inkytinky');
-    expect(proj.imageUrl).toBe('https://staging.inkytinky.dev/og/project-detail.png');
+    expect(proj.imageUrl).toBe(
+      'https://staging.inkytinky.dev/og/projects/github-eriskii-erisinky.png',
+    );
 
     const doc = resolveOpenGraphForPath(
       '/doc/notes/article/inkling-ikv.md',
@@ -74,7 +86,7 @@ describe('Open Graph metadata registry and diverse mascot assets', () => {
     );
     expect(doc.key).toBe('doc');
     expect(doc.title).toBe('Inkling Ikv · inkytinky');
-    expect(doc.imageUrl).toBe('https://inkytinky.dev/og/doc.png');
+    expect(doc.imageUrl).toBe('https://inkytinky.dev/og/doc/notes/article/inkling-ikv.md.png');
 
     const status = resolveOpenGraphForPath('/status/', 'https://inkytinky.dev');
     expect(status.key).toBe('status');
@@ -124,6 +136,12 @@ describe('Open Graph metadata registry and diverse mascot assets', () => {
       expect(loaded.art.rows).toBe(63);
       expect(loaded.art.data_rows).toHaveLength(63);
       expect(loaded.alt.length).toBeGreaterThan(20);
+
+      // Every diverse mascot also ships a pre-rendered 524x630 PNG panel for dynamic OG compositing.
+      const panelBuf = readFileSync(join(MASCOT_OG_PANELS_DIR, `${id}.png`));
+      expect(panelBuf.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+      expect(panelBuf.readUInt32BE(16)).toBe(524);
+      expect(panelBuf.readUInt32BE(20)).toBe(630);
     }
   });
 });
