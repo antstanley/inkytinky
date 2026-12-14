@@ -1,5 +1,11 @@
 # web
 
+## 0.7.0
+
+### Minor Changes
+
+- 4cb4a2f: Add on-demand 1200×630 custom Open Graph PNG generation for every project (`/og/projects/[slug].png`) and corpus note (`/og/doc/[...path].png`) using `@resvg/resvg-wasm` on the SSR Lambda Web Function behind CloudFront `?v=`-keyed caching, featuring each page's deterministic cyberpunk L2a ASCII mascot, title, short description, and metadata badges.
+
 ## 0.6.0
 
 ### Minor Changes
